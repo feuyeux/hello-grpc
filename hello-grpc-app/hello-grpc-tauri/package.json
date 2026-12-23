@@ -10,6 +10,6 @@
     "web": "./build-web.sh"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.7.1"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }
