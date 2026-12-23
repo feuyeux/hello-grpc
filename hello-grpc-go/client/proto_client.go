@@ -466,24 +466,26 @@ func executeBidirectionalStreamingCall(ctx context.Context, client pb.LandingSer
 		return err
 	}
 
-	// Wait for receiving side to complete or for an error
-	select {
-	case err := <-errChan:
+	// Wait for receiving side to complete before checking errors
+	wg.Wait()
+
+	close(errChan)
+	if err, ok := <-errChan; ok && err != nil {
 		return err
-	case <-streamCtx.Done():
+	}
+	if streamCtx.Err() != nil {
 		return streamCtx.Err()
-	case <-callCtx.Done():
+	}
+	if callCtx.Err() != nil {
 		if callCtx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("bidirectional streaming timed out")
 		}
 		return callCtx.Err()
-	default:
-		// Wait for completion
-		wg.Wait()
-		duration := time.Since(startTime)
-		log.Infof("Bidirectional streaming completed in %v", duration)
-		return nil
 	}
+
+	duration := time.Since(startTime)
+	log.Infof("Bidirectional streaming completed in %v", duration)
+	return nil
 }
 
 // addMetadata adds key-value pairs to the outgoing context as metadata

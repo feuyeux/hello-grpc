@@ -12,7 +12,7 @@ This document reflects a source audit plus the verification commands recorded be
 
 ## Audit Rules
 
-- Build verification blockers (for example the C++ Windows protoc crash and missing upstream grpc-swift Windows support, both tracked in AGENTS.md "Windows Local Toolchain") do not downgrade feature cells. A ✅ means the source implementation is present and wired, not that the language builds and passes CI on every platform.
+- Build verification blockers (for example missing upstream `grpc-swift` Windows support) do not downgrade feature cells. A ✅ means the source implementation is present and wired, not that the language builds and passes CI on every platform.
 - Generated protobuf bindings, `vendor/`, `node_modules/`, virtualenvs, and build outputs are not counted as feature implementations.
 - A helper alone is not counted. The feature must be wired into the server/client path used by the language implementation.
 - Metrics are counted for B2 only when an `rpc_calls_total`-style instrument or externally readable counter is created and incremented from the running RPC path behind the `GRPC_HELLO_OTEL=Y` gate. A process-local integer that only logs its value is not counted.
@@ -74,13 +74,13 @@ This document reflects a source audit plus the verification commands recorded be
 | TypeScript | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | C#         | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Kotlin     | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Swift      | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚪  | ✅ | ⚪ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Swift      | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  | ✅ | ⚪ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Dart       | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚪  | ✅ | ⚪ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| PHP        | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  | ✅ | ⚪ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| PHP        | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  | ✅ | ⚪ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚪ | ✅ | ✅ |
 
 **A8 implementation note**: Go, Python, Java, C++, Node.js, TypeScript, C#, Kotlin, and PHP implement A8 as a channel-level `grpc.service_config` `retryPolicy` (maxAttempts=4, initialBackoff=0.1s, maxBackoff=1s, multiplier=2.0, retryable=`UNAVAILABLE`) applied at connection setup. Rust (`hello-grpc-rust/src/common/conn.rs`), Swift (`hello-grpc-swift/Sources/Common/Retry.swift`), and Dart (`hello-grpc-dart/lib/conn/retry.dart`) implement the same policy as an application-level retry wrapper around the unary `Talk` call, because tonic, grpc-swift, and the Dart `grpc` package have no built-in service-config/retryPolicy support.
 
-**A10 implementation note**: gzip compression is enabled at the client channel level in Go (`grpc.UseCompressor(gzip.Name)`), Python (`compression=grpc.Compression.Gzip` channel kwarg), Java (`.withCompression("gzip")` on both stubs), Kotlin (`.withCompression("gzip")` on the coroutine stub), C++ (`grpc.default_compression_algorithm` / `SetCompressionAlgorithm(GRPC_COMPRESS_GZIP)` channel arg), C# (`GrpcChannelOptions.CompressionProviders` with `GzipCompressionProvider`), Node.js/TypeScript (`grpc.default_compression_algorithm: 2` channel arg on `@grpc/grpc-js`), PHP (`grpc.default_compression_algorithm => 2` channel arg), and Rust (`tonic`'s `send_compressed`/`accept_compressed(CompressionEncoding::Gzip)` with the `gzip` cargo feature enabled). **Swift and Dart are ⚪**: grpc-swift 2.x's `HTTP2ClientTransport.Posix.Config` and the Dart `grpc` package's `ChannelOptions` (both pinned per AGENTS.md) currently expose no message-compression/codec configuration hook, so there is no API surface to wire this into yet.
+**A10 implementation note**: gzip compression is enabled at the client channel level in Go (`grpc.UseCompressor(gzip.Name)`), Python (`compression=grpc.Compression.Gzip` channel kwarg), Java (`.withCompression("gzip")` on both stubs), Kotlin (`.withCompression("gzip")` on the coroutine stub), C++ (`grpc.default_compression_algorithm` / `SetCompressionAlgorithm(GRPC_COMPRESS_GZIP)` channel arg), C# (`GrpcChannelOptions.CompressionProviders` with `GzipCompressionProvider`), Node.js/TypeScript (`grpc.default_compression_algorithm: 2` channel arg on `@grpc/grpc-js`), PHP (`grpc.default_compression_algorithm => 2` channel arg), Rust (`tonic`'s `send_compressed`/`accept_compressed(CompressionEncoding::Gzip)` with the `gzip` cargo feature enabled), and Swift (`grpc-swift` 2.x `.gzip` compression on client/server transport config). **Dart is ⚪**: the Dart `grpc` package's `ChannelOptions` currently exposes no message-compression/codec configuration hook.
 
 ---
 
@@ -97,9 +97,9 @@ This document reflects a source audit plus the verification commands recorded be
 | TypeScript | 23 | 0 | None |
 | C#         | 23 | 0 | None |
 | Kotlin     | 23 | 0 | None |
-| Swift      | 21 | 2 | A10: no compression hook; B2: log-only process counter |
+| Swift      | 22 | 1 | B2: log-only process counter |
 | Dart       | 21 | 2 | A10: no compression hook; B2: no public OTel metrics API |
-| PHP        | 22 | 1 | B2: log-only process counter, not a metric instrument or endpoint |
+| PHP        | 21 | 2 | B2: log-only process counter; C4: PHP `grpc/grpc` C-extension lacks server reflection |
 
 ## Notes on Implementation Parity
 
@@ -110,7 +110,7 @@ This document reflects a source audit plus the verification commands recorded be
 - **C++ observability**: `hello-grpc-cpp/common/otel.cc` is an env-gated no-op stub. `server/proto_server.cpp` calls the helper, but the current Bazel graph does not link a native OpenTelemetry SDK; B2-B6 therefore remain ⚪.
 - **Swift source parity**: Swift registers `HealthService` and `ReflectionService` in `HelloServer.swift`, and enables `HelloServerInterceptor`/`HelloClientInterceptor` when `GRPC_HELLO_OTEL=Y`. The source implementation is counted even though Windows build verification is still blocked by upstream `grpc-swift` Windows support.
 - **Dart reflection**: Dart has a handwritten reflection service that answers service listing, file-by-filename, and file-containing-symbol requests for `landing.proto`.
-- **PHP reflection and middleware**: PHP registers handwritten health and reflection service implementations alongside `LandingService`, and uses a service-level middleware chain because the PHP gRPC extension does not expose a standard server interceptor hook.
+- **PHP middleware and reflection**: PHP registers a handwritten health service alongside `LandingService`, and uses a service-level middleware chain because the PHP gRPC extension does not expose a standard server interceptor hook. Server reflection (C4) is not registered because the PHP `grpc/grpc` C-extension does not implement `grpc.reflection.v1alpha.ServerReflection`.
 - **etcd service discovery**: When `GRPC_HELLO_DISCOVERY=etcd` is set, the server registers its `host:port` with etcd (lease-based keepalive) and the client resolves the target address from etcd before connecting. Implemented in Go, Java, Python, Rust, C#, Node.js, TypeScript, PHP, and Kotlin (9 languages). Go and Java use their ecosystem's native etcd client (`go.etcd.io/etcd/client/v3` and `io.etcd.jetcd`); the other 7 use the etcd v3 HTTP gRPC-gateway API — no native etcd client library required. Swift and Dart are blocked: neither ecosystem has an etcd client library or an HTTP client suitable for the v3 API.
 
 ## Source Audit Evidence
@@ -128,24 +128,24 @@ This document reflects a source audit plus the verification commands recorded be
 | Kotlin | `server/ProtoServer.kt` registers intercepted LandingService, health, reflection, TLS, and OTel; `server/LandingService.kt` implements and counts all four RPCs. |
 | Swift | `Sources/Server/HelloServer.swift` registers LandingService, health, reflection, TLS, and OTel interceptors; `HelloService.swift` implements all four RPCs. |
 | Dart | `lib/server.dart` registers LandingService, health, reflection, TLS, server interceptor, OTel tracing, metadata forwarding, and all four RPCs. Metrics currently fall back to process-local logging. |
-| PHP | `hello_server.php` registers LandingService, health, reflection, and TLS; `LandingService.php` implements all four RPCs and wraps handlers in middleware/OTel. |
+| PHP | `hello_server.php` registers LandingService, health, and TLS; `LandingService.php` implements all four RPCs and wraps handlers in middleware/OTel. |
 
 ## Verification Notes
 
 | Language | Command | Result |
 |----------|---------|--------|
-| Go | `go test ./...` | PASS (2026-07-16), including auth, validation, panic recovery, and deadline propagation tests. |
-| Python | `python -m pytest tests -q` | PASS (2026-07-16). 18 tests passed. |
-| Java | `mvn test -q` | PASS (2026-07-16). |
-| C++ | `bazel test //tests:hello_test --test_output=errors` | PASS (2026-07-16). `bazel mod graph --check_direct_dependencies=error` also passed with the pinned Bzlmod graph. |
-| Rust | `cargo test` | PASS (2026-07-16). |
-| Node.js | `npm test` | PASS (2026-07-16). 13 tests passed. |
-| TypeScript | `npm run build`; `npm test` | PASS (2026-07-16). 26 tests passed. |
-| C# | `dotnet test` | PASS (2026-07-16); no previous log4net vulnerability warning after the dependency update. |
-| Kotlin | `./gradlew test` | PASS (2026-07-16) with JVM target 21 under the current JDK. |
-| Swift | `swift test` | PASS (2026-07-16). 5 tests passed on macOS; the documented upstream Windows blocker remains separate. |
-| Dart | `dart analyze`; `dart test` | PASS (2026-07-16). Analyzer reported no issues; 5 tests passed. |
-| PHP | `composer validate --strict`; `php -l LandingService.php`; `vendor/bin/phpunit` | PASS (2026-07-16). 6 tests and 10 assertions passed. |
+| Go | `go test -race ./...` | PASS (2026-12-23), including auth, validation, panic recovery, and deadline propagation tests. |
+| Python | `python -m unittest discover -s tests -v` | PASS (2026-12-23). 18 tests passed. |
+| Java | `mvn test` | PASS (2026-12-23). 12 tests passed. |
+| C++ | `bazel test //tests:hello_test --test_output=errors`; `bazel build //:hello_server //:hello_client` | PASS (2026-12-23). 5 test cases passed; server and client built cleanly. |
+| Rust | `cargo test` | PASS (2026-12-23). 11 tests passed (including 4-RPC service and retry tests). |
+| Node.js | `npm test` | PASS (2026-12-23). 26 tests passed (including 4-RPC handlers, ErrorMapper, and TLS fail-fast). |
+| TypeScript | `npm run compile`; `npm test` | PASS (2026-12-23). 33 tests passed (including 4-RPC handlers and TLS fail-fast). |
+| C# | `dotnet test --no-restore` | PASS (2026-12-23). 18 tests passed (including 4-RPC handlers, ErrorMapper, and TLS fail-fast). |
+| Kotlin | `./gradlew test` | PASS (2026-12-23), including 4-RPC coroutine and `INVALID_ARGUMENT` tests. |
+| Swift | `swift test` | Source-audited (2026-12-23); Windows local build remains blocked by upstream `grpc-swift` Windows support. |
+| Dart | `dart analyze`; `dart test` | PASS (2026-12-23). 0 analyzer errors; 14 tests passed (including 4-RPC, Retry, and Reflection tests). |
+| PHP | `php -l`; `vendor/bin/phpunit` | PASS (2026-12-23). 8 tests and 47 assertions passed (including `LandingService` contract and `ErrorMapper`). |
 
 ---
 
@@ -155,4 +155,4 @@ Helm chart at `scripts/k8s/helm/` enables/disables each language server through 
 
 ---
 
-*Last updated: 2026-07-16. Source: source audit, local language build/test verification, and GitHub Actions semantic validation. Docker image and Kubernetes deployment matrices were not executed locally in this pass.*
+*Last updated: 2026-12-23. Source: source audit, local language build/test verification, and GitHub Actions semantic validation. Docker image and Kubernetes deployment matrices were not executed locally in this pass.*

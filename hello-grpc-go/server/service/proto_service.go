@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"hello-grpc/common/pb"
@@ -214,18 +215,28 @@ func (s *ProtoServer) TalkBidirectional(stream pb.LandingService_TalkBidirection
 	}
 
 	// Forward requests to backend service
-	nextStream, err := s.BackendClient.TalkBidirectional(createContextWithTracing(ctx))
+	proxyCtx, proxyCancel := context.WithCancel(createContextWithTracing(ctx))
+	nextStream, err := s.BackendClient.TalkBidirectional(proxyCtx)
 	if err != nil {
+		proxyCancel()
 		common.LogError(err, requestID, "TalkBidirectional")
 		return common.ToGrpcError(err, requestID)
 	}
+
+	var wg sync.WaitGroup
+	defer func() {
+		proxyCancel()
+		wg.Wait()
+	}()
 
 	// Channel to signal when response handling is done
 	done := make(chan struct{})
 	errChan := make(chan error, 1)
 
 	// Goroutine to handle responses from backend service
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			response, err := nextStream.Recv()
 			if err == io.EOF {
@@ -234,13 +245,17 @@ func (s *ProtoServer) TalkBidirectional(stream pb.LandingService_TalkBidirection
 				return
 			}
 			if err != nil {
-				common.LogError(err, requestID, "TalkBidirectional.Recv")
-				errChan <- common.ToGrpcError(err, requestID)
+				if proxyCtx.Err() == nil {
+					common.LogError(err, requestID, "TalkBidirectional.Recv")
+					errChan <- common.ToGrpcError(err, requestID)
+				}
 				return
 			}
 			if err := stream.Send(response); err != nil {
-				common.LogError(err, requestID, "TalkBidirectional.Send")
-				errChan <- common.ToGrpcError(err, requestID)
+				if proxyCtx.Err() == nil {
+					common.LogError(err, requestID, "TalkBidirectional.Send")
+					errChan <- common.ToGrpcError(err, requestID)
+				}
 				return
 			}
 		}

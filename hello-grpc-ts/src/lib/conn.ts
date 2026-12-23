@@ -5,44 +5,10 @@ import * as path from "path";
 import * as os from "os";
 import {LandingServiceClient} from "../proto/landing_grpc_pb";
 import { isEtcdDiscovery, resolveFromEtcd } from "./etcd_discovery";
+import { createClientCredentials } from "./tls";
 
 // 定义默认端口
 export const port = "9996";
-
-function getCertBasePath() {
-    
-    // 如果指定路径不存在，仍然尝试通过环境变量
-    if (process.env.CERT_BASE_PATH) {
-        return process.env.CERT_BASE_PATH;
-    }
-    
-    // 本地项目证书目录（相对路径）
-    const localCertPath = path.join(__dirname, '..', 'certs', 'client_certs');
-    if (fs.existsSync(localCertPath)) {
-        return localCertPath;
-    }
-    
-    // 如果本地路径不存在，则使用默认系统路径
-    const platform = os.platform()
-    if (platform === 'win32') {
-        // Windows path
-        return "d:\\garden\\var\\hello_grpc\\client_certs"
-    } else if (platform === 'darwin') {
-        // macOS path
-        return "/var/hello_grpc/client_certs"
-    } else {
-        // Linux/Unix path
-        return "/var/hello_grpc/client_certs"
-    }
-}
-
-const certBasePath = getCertBasePath()
-const cert = path.join(certBasePath, "cert.pem")
-// Try using the PKCS8 format key which might be compatible with gRPC's requirements
-const certKey = path.join(certBasePath, "private.pkcs8.key")
-const certChain = path.join(certBasePath, "full_chain.pem") 
-const rootCert = path.join(certBasePath, "myssl_root.cer")
-const serverName = "hello.grpc.io"
 
 /**
  * Client resilience defaults shared by secure and insecure channels:
@@ -154,9 +120,9 @@ export async function createClient(): Promise<LandingServiceClient> {
     port = parts[1] || getServerPort();
   } else {
     const backend = process.env.GRPC_HELLO_BACKEND;
-    connectTo = typeof backend !== 'undefined' && backend !== null ? backend : grpcServerHost();
+    connectTo = backend && backend.trim() ? backend : grpcServerHost();
     const backPort = process.env.GRPC_HELLO_BACKEND_PORT;
-    if (typeof backPort !== 'undefined' && backPort !== null) {
+    if (backPort && backPort.trim()) {
       port = backPort;
     } else {
       port = getServerPort();
@@ -166,70 +132,10 @@ export async function createClient(): Promise<LandingServiceClient> {
   const address = `${connectTo}:${port}`;
   const secure = process.env.GRPC_HELLO_SECURE;
 
-  if (typeof secure !== 'undefined' && secure !== null && secure === "Y") {
+  if (secure === "Y") {
     try {
       logger.info("Connect With TLS to %s", address);
-      logger.info("Using certificate path: %s", certBasePath);
-      logger.info("Looking for certificates: root=%s, chain=%s, key=%s", 
-                  rootCert, certChain, certKey);
-      
-      // 检查证书文件是否存在
-      if (!fs.existsSync(rootCert)) {
-        throw new Error(`Root certificate file not found: ${rootCert}`);
-      }
-      
-      if (!fs.existsSync(certChain)) {
-        logger.warn("Certificate chain file not found: %s, proceeding without it", certChain);
-      }
-      
-      if (!fs.existsSync(certKey)) {
-        logger.warn("Private key file not found: %s, proceeding without it", certKey);
-      }
-      
-      // 检查文件权限
-      try {
-        fs.accessSync(rootCert, fs.constants.R_OK);
-        if (fs.existsSync(certChain)) fs.accessSync(certChain, fs.constants.R_OK);
-        if (fs.existsSync(certKey)) fs.accessSync(certKey, fs.constants.R_OK);
-        logger.info("All certificate files are readable");
-      } catch (err) {
-        logger.error("Certificate file permission error: %s", 
-                   err instanceof Error ? err.message : String(err));
-        throw new Error("Certificate file permission error");
-      }
-      
-      // 读取证书文件
-      const rootCertContent = fs.readFileSync(rootCert);
-      let certChainContent = fs.existsSync(certChain) ? fs.readFileSync(certChain) : null;
-      let privateKeyContent = fs.existsSync(certKey) ? fs.readFileSync(certKey) : null;
-      
-      logger.info("Successfully loaded certificates: root=%d bytes, chain=%d bytes, key=%d bytes", 
-                 rootCertContent.length, 
-                 certChainContent ? certChainContent.length : 0, 
-                 privateKeyContent ? privateKeyContent.length : 0);
-      
-      // 创建TLS凭据 - 尝试不同的配置
-      let credentials;
-      try {
-        // 使用更简单的方式创建TLS凭据，只使用根证书
-        // 这会跳过客户端证书验证，只验证服务器证书
-        credentials = grpc.credentials.createSsl(rootCertContent);
-        logger.info("Created TLS credentials with root certificate only (simplified)");
-      } catch (error) {
-        logger.error("Failed to create credentials: %s", 
-                    error instanceof Error ? error.message : String(error));
-        throw error;
-      }
-      
-      // 配置通道选项 - 添加更多选项增加兼容性
-      const options = {
-        "grpc.ssl_target_name_override": serverName,
-        "grpc.default_authority": serverName,
-        // Add option to skip certificate validation for testing
-        "grpc.ssl_verification_mode": process.env.NO_SSL_VERIFY === "Y" ? 0 : 1,
-        ...RESILIENCE_OPTIONS
-      };
-      
+      const { credentials, options } = createClientCredentials();
       logger.info("TLS credentials created successfully");
       return new LandingServiceClient(address, credentials, options);
     } catch (error: unknown) {

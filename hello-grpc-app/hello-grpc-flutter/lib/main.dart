@@ -77,6 +77,7 @@ class HelloAppState extends ChangeNotifier {
   late final TextEditingController hostController;
   late final TextEditingController portController;
   String systemInfo = '';
+  bool isLoading = false;
 
   HelloAppState() {
     hostController = TextEditingController(text: Conn.host);
@@ -86,6 +87,15 @@ class HelloAppState extends ChangeNotifier {
     // 添加输入监听来实时更新显示
     hostController.addListener(_updateDisplay);
     portController.addListener(_updateDisplay);
+  }
+
+  @override
+  void dispose() {
+    hostController.removeListener(_updateDisplay);
+    portController.removeListener(_updateDisplay);
+    hostController.dispose();
+    portController.dispose();
+    super.dispose();
   }
 
   void _updateDisplay() {
@@ -128,99 +138,112 @@ class HelloAppState extends ChangeNotifier {
     final portText = portController.text.trim();
 
     if (host.isNotEmpty && portText.isNotEmpty) {
-      try {
-        final port = int.parse(portText);
+      final port = int.tryParse(portText);
+      if (port != null && port >= 1 && port <= 65535) {
         Conn.updateConnection(host, port);
         notifyListeners();
-      } catch (e) {
-        // Handle invalid port number
       }
     }
   }
 
   Future<void> askRPC() async {
-    updateConnection();
-
-    DateTime dateTime = DateTime.now();
-    list.clear();
-    list.add("host:${Conn.host},port:${Conn.port}");
-    list.add("==BEGIN(${dateTime.toString().substring(2, 19)})==");
-
-    if (kIsWeb) {
-      // Web平台使用HTTP客户端模拟
-      list.add("Web Platform - Using HTTP simulation for gRPC");
-      final webClient = WebGrpcClient(Conn.host, Conn.port);
-
-      try {
-        TalkRequest request = TalkRequest()
-          ..data = Utils.randomId(5)
-          ..meta = "FLUTTER_WEB";
-        await talkWeb(webClient, request);
-
-        request = TalkRequest()
-          ..data =
-              "${Utils.randomId(5)},${Utils.randomId(5)},${Utils.randomId(5)}"
-          ..meta = "FLUTTER_WEB";
-        await talkOneAnswerMoreWeb(webClient, request);
-        await talkMoreAnswerOneWeb(webClient);
-        await talkBidirectionalWeb(webClient);
-      } catch (e) {
-        list.add('Web Error: $e');
-        // Log error instead of print
-        debugPrint('Caught web error: $e');
-      }
-    } else {
-      // 非Web平台的真实gRPC调用
-      final channel = ClientChannel(
-        Conn.host,
-        port: Conn.port,
-        options: const ChannelOptions(
-          credentials: ChannelCredentials.insecure(),
-        ),
-      );
-      stub = LandingServiceClient(
-        channel,
-        options: CallOptions(timeout: const Duration(seconds: 30)),
-      );
-      // Run all of the demos in order.
-      try {
-        TalkRequest request = TalkRequest()
-          ..data = Utils.randomId(5)
-          ..meta = "FLUTTER";
-        await talk(request);
-        request = TalkRequest()
-          ..data =
-              "${Utils.randomId(5)},${Utils.randomId(5)},${Utils.randomId(5)}"
-          ..meta = "FLUTTER";
-        await talkOneAnswerMore(request);
-        await talkMoreAnswerOne();
-        await talkBidirectional();
-      } catch (e) {
-        // ignore: avoid_print
-        print('Caught error: $e');
-        list.add("Error: $e");
-      }
-      await channel.shutdown();
-    }
-    list.add("====END====");
+    if (isLoading) return;
+    isLoading = true;
     notifyListeners();
+
+    try {
+      updateConnection();
+
+      DateTime dateTime = DateTime.now();
+      list.clear();
+      list.add("host:${Conn.host},port:${Conn.port}");
+      list.add("==BEGIN(${dateTime.toString().substring(2, 19)})==");
+
+      if (kIsWeb) {
+        // Web平台使用HTTP客户端模拟
+        list.add("Web Platform - Using HTTP simulation for gRPC");
+        final webClient = WebGrpcClient(Conn.host, Conn.port);
+
+        try {
+          TalkRequest request = TalkRequest()
+            ..data = Utils.randomId(5)
+            ..meta = "FLUTTER_WEB";
+          await talkWeb(webClient, request);
+
+          request = TalkRequest()
+            ..data =
+                "${Utils.randomId(5)},${Utils.randomId(5)},${Utils.randomId(5)}"
+            ..meta = "FLUTTER_WEB";
+          await talkOneAnswerMoreWeb(webClient, request);
+          await talkMoreAnswerOneWeb(webClient);
+          await talkBidirectionalWeb(webClient);
+        } catch (e) {
+          list.add('Web Error: $e');
+          // Log error instead of print
+          debugPrint('Caught web error: $e');
+        }
+      } else {
+        // 非Web平台的真实gRPC调用
+        final channel = ClientChannel(
+          Conn.host,
+          port: Conn.port,
+          options: const ChannelOptions(
+            credentials: ChannelCredentials.insecure(),
+          ),
+        );
+        final stub = LandingServiceClient(
+          channel,
+          options: CallOptions(timeout: const Duration(seconds: 30)),
+        );
+        // Run all of the demos in order.
+        try {
+          TalkRequest request = TalkRequest()
+            ..data = Utils.randomId(5)
+            ..meta = "FLUTTER";
+          await talk(stub, request);
+          request = TalkRequest()
+            ..data =
+                "${Utils.randomId(5)},${Utils.randomId(5)},${Utils.randomId(5)}"
+            ..meta = "FLUTTER";
+          await talkOneAnswerMore(stub, request);
+          await talkMoreAnswerOne(stub);
+          await talkBidirectional(stub);
+        } catch (e) {
+          // ignore: avoid_print
+          print('Caught error: $e');
+          list.add("Error: $e");
+        } finally {
+          await channel.shutdown();
+        }
+      }
+      list.add("====END====");
+    } finally {
+      isLoading = false;
+      notifyListeners();
+    }
   }
 
-  Future<TalkResponse> talk(TalkRequest request) async {
+  Future<TalkResponse> talk(
+    LandingServiceClient stub,
+    TalkRequest request,
+  ) async {
     final response = await stub.talk(request);
     list.add("Request/Response");
     list.add(response.toString());
     return response;
   }
 
-  Future<void> talkOneAnswerMore(TalkRequest request) async {
+  Future<void> talkOneAnswerMore(
+    LandingServiceClient stub,
+    TalkRequest request,
+  ) async {
     await for (var response in stub.talkOneAnswerMore(request)) {
       list.add("Server Streaming");
       list.add(response.toString());
     }
   }
 
-  Future<void> talkMoreAnswerOne() async {
+  Future<void> talkMoreAnswerOne(LandingServiceClient stub) async {
     Stream<TalkRequest> generateRequest(int count) async* {
       final random = Random();
       for (var i = 0; i < count; i++) {
@@ -237,7 +260,7 @@ class HelloAppState extends ChangeNotifier {
     list.add(response.toString());
   }
 
-  Future<void> talkBidirectional() async {
+  Future<void> talkBidirectional(LandingServiceClient stub) async {
     Stream<TalkRequest> generateRequests() async* {
       for (var i = 0; i < 3; i++) {
         TalkRequest request = TalkRequest()
@@ -321,8 +344,6 @@ class HelloAppState extends ChangeNotifier {
     }
   }
 }
-
-late LandingServiceClient stub;
 
 class AsksPage extends StatelessWidget {
   const AsksPage({super.key});
@@ -564,9 +585,11 @@ class AsksPage extends StatelessWidget {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: () {
-                    appState.askRPC();
-                  },
+                  onPressed: appState.isLoading
+                      ? null
+                      : () {
+                          appState.askRPC();
+                        },
                   child: const Text('ASK gRPC Server From Flutter'),
                 ),
               ),

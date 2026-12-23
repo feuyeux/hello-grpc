@@ -135,8 +135,8 @@ export function createServerCredentials(): grpc.ServerCredentials {
     
     logger.info("Creating server TLS credentials");
     
-    // Don't require client certificate
-    const checkClientCertificate = false;
+    // Respect GRPC_HELLO_REQUIRE_CLIENT_CERT=Y for mutual TLS
+    const checkClientCertificate = process.env.GRPC_HELLO_REQUIRE_CLIENT_CERT === "Y";
     
     // Create key cert pairs in the format required by gRPC
     const keyCertPairs = [{
@@ -153,13 +153,14 @@ export function createServerCredentials(): grpc.ServerCredentials {
 
 /**
  * Creates gRPC client credentials for secure communication
- * @param serverName The server name to use for verification
+ * @param serverName The server name to use for verification (defaults to TLS_SERVER_NAME or hello.grpc.io)
  * @returns The client credentials object
  */
-export function createClientCredentials(serverName: string = "hello.grpc.io"): {
+export function createClientCredentials(serverName?: string): {
     credentials: grpc.ChannelCredentials;
     options: Record<string, any>;
 } {
+    const resolvedServerName = serverName || process.env.TLS_SERVER_NAME || "hello.grpc.io";
     const certPaths = getCertificatePaths(false);
     const certs = loadCertificates(certPaths);
     
@@ -179,15 +180,23 @@ export function createClientCredentials(serverName: string = "hello.grpc.io"): {
         logger.info("Using root certificate only for client TLS");
     }
     
-    // Create credentials with root cert or full chain
-    // For now, only use root cert for server verification (not mutual TLS)
-    const credentials = grpc.credentials.createSsl(rootCertToUse);
+    const requireClientCert = process.env.GRPC_HELLO_REQUIRE_CLIENT_CERT === "Y";
+    let credentials: grpc.ChannelCredentials;
+    if (requireClientCert) {
+        const clientCert = certs.cert || certs.chain;
+        if (!certs.key || !clientCert) {
+            throw new Error(`Client certificate material missing for mTLS in ${getCertBasePath(false)}`);
+        }
+        logger.info("Using mTLS (client certificate supplied)");
+        credentials = grpc.credentials.createSsl(rootCertToUse, certs.key, clientCert);
+    } else {
+        credentials = grpc.credentials.createSsl(rootCertToUse);
+    }
     
     // Channel options for the client
     const options = {
-        "grpc.ssl_target_name_override": serverName,
-        "grpc.default_authority": serverName,
-        "grpc.ssl_verification_mode": process.env.NO_SSL_VERIFY === "Y" ? 0 : 1,
+        "grpc.ssl_target_name_override": resolvedServerName,
+        "grpc.default_authority": resolvedServerName,
         ...RESILIENCE_OPTIONS
     };
     

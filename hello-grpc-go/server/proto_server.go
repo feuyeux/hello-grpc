@@ -119,7 +119,14 @@ func main() {
 	server := createGrpcServer()
 
 	// Initialize server implementation
-	serviceImpl := createServiceImplementation(ctx)
+	serviceImpl, backendConn := createServiceImplementation(ctx)
+	if backendConn != nil {
+		defer func() {
+			if err := backendConn.Close(); err != nil {
+				log.Errorf("Failed to close backend connection: %v", err)
+			}
+		}()
+	}
 
 	// Register service, health check and reflection
 	pb.RegisterLandingServiceServer(server, &serviceImpl)
@@ -388,13 +395,17 @@ func getCommonServerOptions() []grpc.ServerOption {
 }
 
 // createServiceImplementation initializes the gRPC service implementation
-func createServiceImplementation(ctx context.Context) service.ProtoServer {
+func createServiceImplementation(ctx context.Context) (service.ProtoServer, *grpc.ClientConn) {
 	if conn.HasBackend() {
-		return service.ProtoServer{
-			BackendClient: *conn.Connect(),
+		backendConn, err := conn.ConnectWithContext(ctx)
+		if err != nil {
+			log.Fatalf("Failed to connect to backend: %v", err)
 		}
+		return service.ProtoServer{
+			BackendClient: pb.NewLandingServiceClient(backendConn),
+		}, backendConn
 	}
-	return service.ProtoServer{}
+	return service.ProtoServer{}, nil
 }
 
 // registerWithServiceDiscovery registers the server with etcd if configured

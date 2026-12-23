@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' views:; style-src 'self' views: 'unsafe-inline'; script-src 'self' views:; connect-src 'self' ws://localhost:* http://localhost:* http://127.0.0.1:*"
+    />
+    <title>Hello gRPC — Electrobun Desktop</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="header">
+        <div class="header-title">
+          <h1>Hello gRPC — Electrobun Desktop</h1>
+          <span id="platform-badge" class="badge">Electrobun</span>
+        </div>
+        <span id="status-badge" class="badge">Ready</span>
+      </header>
+
+      <section class="card">
+        <div class="form-grid">
+          <div class="field">
+            <label for="host-input">Server Host</label>
+            <input id="host-input" type="text" value="localhost" placeholder="localhost" />
+          </div>
+          <div class="field">
+            <label for="port-input">Port</label>
+            <input id="port-input" type="number" value="9996" min="1" max="65535" />
+          </div>
+          <div class="field">
+            <label for="timeout-input">Timeout (s)</label>
+            <input id="timeout-input" type="number" value="15" min="1" max="300" />
+          </div>
+          <label class="tls-toggle">
+            <input id="tls-checkbox" type="checkbox" />
+            <span>TLS</span>
+          </label>
+        </div>
+
+        <div id="tls-fields" class="tls-grid hidden">
+          <div class="field">
+            <label for="tls-domain-input">TLS Server Name</label>
+            <input id="tls-domain-input" type="text" value="hello.grpc.io" placeholder="hello.grpc.io" />
+          </div>
+          <div class="field">
+            <label for="cert-path-input">Cert Base Path (myssl_root.cer)</label>
+            <input
+              id="cert-path-input"
+              type="text"
+              value=""
+              placeholder="Default: /var/hello_grpc/client_certs"
+            />
+          </div>
+        </div>
+
+        <div id="endpoint-hint" class="endpoint-hint">Target: http://localhost:9996</div>
+      </section>
+
+      <section class="card">
+        <div class="actions-bar">
+          <button id="btn-all" class="btn btn-primary" type="button">Run All 4 RPCs</button>
+          <button id="btn-unary" class="btn" type="button">Unary</button>
+          <button id="btn-server-stream" class="btn" type="button">Server Stream</button>
+          <button id="btn-client-stream" class="btn" type="button">Client Stream</button>
+          <button id="btn-bidi" class="btn" type="button">Bidirectional</button>
+          <button id="btn-clear" class="btn btn-ghost" type="button">Clear</button>
+        </div>
+      </section>
+
+      <section class="card log-card">
+        <div class="log-header">
+          <h2>RPC Activity Log</h2>
+          <span id="log-count" class="badge">0 entries</span>
+        </div>
+        <div id="log-list" class="log-list">
+          <div class="log-empty">
+            Start any hello-grpc server on port 9996, then click "Run All 4 RPCs".
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="index.js"></script>
+  </body>
+</html>

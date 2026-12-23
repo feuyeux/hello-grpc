@@ -117,6 +117,12 @@ private struct ReflectionRequest {
                 let length = try ProtobufWire.readVarint(bytes, from: pos)
                 pos = length.next
                 let end = pos + length.value
+                guard length.value >= 0, end <= bytes.count else {
+                    throw RPCError(
+                        code: .invalidArgument,
+                        message: "Truncated protobuf length-delimited field"
+                    )
+                }
                 let value = String(decoding: bytes[pos..<end], as: UTF8.self)
                 pos = end
 

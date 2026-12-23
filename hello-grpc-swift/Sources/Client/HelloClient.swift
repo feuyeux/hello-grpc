@@ -28,8 +28,24 @@ private let sendDelayMs: UInt64 = 2
 private let requestTimeoutSeconds: UInt64 = 5
 private let defaultBatchSize = 5
 
+// Async-signal-safe global shutdown flag
+nonisolated(unsafe) private var globalShutdownRequested: sig_atomic_t = 0
+
+private struct ClientRuntimeError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
 struct HelloClient: AsyncParsableCommand {
-    private var shutdownRequested = false
+    private var shutdownRequested: Bool {
+        globalShutdownRequested != 0
+    }
+
+    private var defaultCallOptions: CallOptions {
+        var options = CallOptions.defaults
+        options.timeout = .seconds(Int64(requestTimeoutSeconds))
+        return options
+    }
     
     func run() async throws {
         let logger = Logger(label: "HelloClient")
@@ -43,6 +59,9 @@ struct HelloClient: AsyncParsableCommand {
 
         logger.info("Starting gRPC client [version: \(getVersion())]")
         
+        var succeeded = false
+        var lastError: Error?
+
         // Retry logic for connection
         for attempt in 1...retryAttempts {
             if shutdownRequested {
@@ -55,48 +74,61 @@ struct HelloClient: AsyncParsableCommand {
             do {
                 let transport = try await createTransport(logger: logger)
                 
-                try await withGRPCClient(
+                let attemptSucceeded = try await withGRPCClient(
                     transport: transport,
                     interceptors: Otel.enabled ? [HelloClientInterceptor()] : []
-                ) { client in
+                ) { client -> Bool in
                     let serviceClient: Hello_LandingService.Client<HTTP2ClientTransport.Posix> =
                         Hello_LandingService.Client(wrapping: client)
                     
-                    let success = await runGrpcCalls(
+                    return await runGrpcCalls(
                         client: serviceClient,
                         logger: logger,
                         delayMs: requestDelayMs,
                         iterations: iterationCount
                     )
-                    
-                    if success || shutdownRequested {
-                        return
-                    }
                 }
+
+                if attemptSucceeded {
+                    succeeded = true
+                    break
+                }
+                if shutdownRequested {
+                    break
+                }
+                lastError = ClientRuntimeError("gRPC calls failed on attempt \(attempt)")
             } catch {
                 logger.error("Connection attempt \(attempt) failed: \(error)")
-                if attempt < retryAttempts && !shutdownRequested {
-                    logger.info("Retrying in \(retryDelaySeconds) seconds...")
-                    try await Task.sleep(nanoseconds: retryDelaySeconds * 1_000_000_000)
-                }
+                lastError = error
+            }
+
+            if attempt < retryAttempts && !shutdownRequested {
+                logger.info("Retrying in \(retryDelaySeconds) seconds...")
+                try await Task.sleep(nanoseconds: retryDelaySeconds * 1_000_000_000)
             }
         }
         
         if shutdownRequested {
             logger.info("Client execution was cancelled")
-        } else {
-            logger.info("Client execution completed successfully")
+            return
         }
+
+        if !succeeded {
+            logger.error("All \(retryAttempts) connection attempts failed")
+            throw lastError ?? ExitCode.failure
+        }
+
+        logger.info("Client execution completed successfully")
     }
     
     /// Set up signal handling for graceful shutdown
     private func setupSignalHandling() {
         signal(SIGINT) { _ in
-            print("Received shutdown signal, cancelling operations")
+            globalShutdownRequested = 1
         }
         
         signal(SIGTERM) { _ in
-            print("Received SIGTERM signal, cancelling operations")
+            globalShutdownRequested = 1
         }
     }
     
@@ -124,11 +156,20 @@ struct HelloClient: AsyncParsableCommand {
         
         if useTLS {
             let certBasePath = getCertBasePath()
-            let rootCertPath = "\(certBasePath)/full_chain.pem"
+            let preferredRootCertPath = "\(certBasePath)/myssl_root.cer"
+            let fallbackRootCertPath = "\(certBasePath)/full_chain.pem"
+            let resolvedRootCertPath: String?
+            if FileManager.default.fileExists(atPath: preferredRootCertPath) {
+                resolvedRootCertPath = preferredRootCertPath
+            } else if FileManager.default.fileExists(atPath: fallbackRootCertPath) {
+                resolvedRootCertPath = fallbackRootCertPath
+            } else {
+                resolvedRootCertPath = nil
+            }
             
             logger.info("Using certificates from: \(certBasePath)")
             
-            if FileManager.default.fileExists(atPath: rootCertPath) {
+            if let rootCertPath = resolvedRootCertPath {
                 logger.info("Loading root certificate: \(rootCertPath)")
                 
                 return try HTTP2ClientTransport.Posix(
@@ -137,14 +178,24 @@ struct HelloClient: AsyncParsableCommand {
                         .init(
                             certificateChain: [],
                             privateKey: nil,
-                            serverCertificateVerification: .noVerification,
+                            serverCertificateVerification: .fullVerification,
                             trustRoots: .certificates([.file(path: rootCertPath, format: .pem)])
                         )
                     ),
                     config: transportConfig
                 )
             } else {
-                logger.warning("Root certificate not found, falling back to plaintext")
+                let allowFallback =
+                    ProcessInfo.processInfo.environment["GRPC_HELLO_INSECURE_FALLBACK"] == "Y"
+                if allowFallback {
+                    logger.warning(
+                        "GRPC_HELLO_INSECURE_FALLBACK=Y - root certificate not found in \(certBasePath), falling back to plaintext"
+                    )
+                } else {
+                    throw ClientRuntimeError(
+                        "GRPC_HELLO_SECURE=Y but root certificate not found in \(certBasePath) (set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow insecure fallback)"
+                    )
+                }
             }
         }
         
@@ -227,8 +278,9 @@ struct HelloClient: AsyncParsableCommand {
             // backoff, matching the retryPolicy service config used by the
             // other language clients (grpc-swift has no built-in
             // service-config support).
+            let callOptions = defaultCallOptions
             let response = try await Retry.call(method: "Talk", logger: logger) {
-                try await client.talk(request, metadata: metadata)
+                try await client.talk(request, metadata: metadata, options: callOptions)
             }
             let duration = Date().timeIntervalSince(startTime) * 1000
             logger.info("Unary call successful in \(Int(duration))ms")
@@ -264,7 +316,11 @@ struct HelloClient: AsyncParsableCommand {
                 var value = 0
             }
             let responseCount = Counter()
-            try await client.talkOneAnswerMore(request, metadata: metadata) { response in
+            try await client.talkOneAnswerMore(
+                request,
+                metadata: metadata,
+                options: defaultCallOptions
+            ) { response in
                 for try await resp in response.messages {
                     if shutdownRequested {
                         logger.info("Server streaming cancelled")
@@ -292,11 +348,19 @@ struct HelloClient: AsyncParsableCommand {
         let requestId = "client-stream-\(Date().timeIntervalSince1970)"
         let requests = buildLinkRequests()
         
+        let metadata: Metadata = [
+            "request-id": .string(requestId),
+            "client": .string("swift-client")
+        ]
+
         logger.info("Starting client streaming with \(requests.count) requests")
         let startTime = Date()
         
         do {
-            let response = try await client.talkMoreAnswerOne { writer in
+            let response = try await client.talkMoreAnswerOne(
+                metadata: metadata,
+                options: defaultCallOptions
+            ) { writer in
                 var requestCount = 0
                 for request in requests {
                     if shutdownRequested {
@@ -327,6 +391,11 @@ struct HelloClient: AsyncParsableCommand {
         let requestId = "bidirectional-\(Date().timeIntervalSince1970)"
         let requests = buildLinkRequests()
         
+        let metadata: Metadata = [
+            "request-id": .string(requestId),
+            "client": .string("swift-client")
+        ]
+
         logger.info("Starting bidirectional streaming with \(requests.count) requests")
         let startTime = Date()
         
@@ -335,7 +404,10 @@ struct HelloClient: AsyncParsableCommand {
                 var value = 0
             }
             let responseCount = Counter()
-            try await client.talkBidirectional { writer in
+            try await client.talkBidirectional(
+                metadata: metadata,
+                options: defaultCallOptions
+            ) { writer in
                 var requestCount = 0
                 for request in requests {
                     if shutdownRequested {
@@ -414,7 +486,7 @@ struct HelloClient: AsyncParsableCommand {
     
     /// Get version information
     private func getVersion() -> String {
-        return "grpc.version=1.0.0" // Placeholder
+        return Utils.getVersion()
     }
 }
 

@@ -177,3 +177,4 @@ build_output/
 
 # Locally-downloaded toolchain archives (e.g. protoc, gRPC tarballs not in docker/ cache)
 protoc-*-linux-x86_64.zip
+.claude/

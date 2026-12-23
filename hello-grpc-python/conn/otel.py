@@ -21,6 +21,7 @@ import os
 
 try:
     from opentelemetry import trace
+    from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 
@@ -35,6 +36,7 @@ try:
         ConsoleMetricExporter,
         PeriodicExportingMetricReader,
     )
+    from opentelemetry.sdk.resources import Resource as _MetricsResource
 
     _HAS_OTEL_METRICS = True
 except ImportError:
@@ -74,7 +76,7 @@ def init_otel(service_name):
     if not _HAS_OTEL:
         return None
 
-    provider = TracerProvider(resource={"service.name": service_name})
+    provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
     provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
     trace.set_tracer_provider(provider)
     return provider
@@ -99,7 +101,10 @@ def init_metrics(service_name):
         ConsoleMetricExporter(),
         export_interval_millis=30_000,
     )
-    meter_provider = MeterProvider(metric_readers=[reader])
+    meter_provider = MeterProvider(
+        metric_readers=[reader],
+        resource=_MetricsResource.create({"service.name": service_name}),
+    )
     metrics.set_meter_provider(meter_provider)
     return metrics.get_meter(service_name)
 

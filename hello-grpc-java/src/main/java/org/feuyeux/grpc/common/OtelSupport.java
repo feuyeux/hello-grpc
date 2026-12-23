@@ -8,6 +8,8 @@ import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.metrics.LongCounter;
 import io.opentelemetry.api.metrics.Meter;
 import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.exporter.logging.LoggingMetricExporter;
 import io.opentelemetry.exporter.logging.LoggingSpanExporter;
 import io.opentelemetry.instrumentation.grpc.v1_6.GrpcTelemetry;
@@ -38,6 +40,9 @@ import io.opentelemetry.semconv.ServiceAttributes;
 public final class OtelSupport {
   public static final String ENV_OTEL_ENABLED = "GRPC_HELLO_OTEL";
 
+  private static final Object INIT_LOCK = new Object();
+  private static volatile OpenTelemetrySdk sdkInstance;
+
   private OtelSupport() {}
 
   public static boolean otelEnabled() {
@@ -45,31 +50,57 @@ public final class OtelSupport {
   }
 
   /**
-   * Install a logging-exporter-backed TracerProvider and MeterProvider as the global SDK and return
-   * the same SDK so callers can pass it through to GrpcTelemetry.builder(). Returns a no-op SDK
-   * (OpenTelemetry.noop()) when the env var is off, so the deferred call at main is always safe.
+   * Install a logging-exporter-backed TracerProvider and MeterProvider and return the SDK so
+   * callers can pass it through to GrpcTelemetry.builder(). Initialization is idempotent; repeated
+   * calls return the existing SDK instance. Returns a no-op SDK (OpenTelemetry.noop()) when the env
+   * var is off, so callers stay safe.
    */
   public static OpenTelemetry initOtel(String serviceName) {
     if (!otelEnabled()) {
       return OpenTelemetry.noop();
     }
-    Resource resource =
-        Resource.getDefault()
-            .merge(Resource.create(Attributes.of(ServiceAttributes.SERVICE_NAME, serviceName)));
-    SdkTracerProvider tracerProvider =
-        SdkTracerProvider.builder()
-            .addSpanProcessor(SimpleSpanProcessor.create(LoggingSpanExporter.create()))
-            .setResource(resource)
-            .build();
-    SdkMeterProvider meterProvider =
-        SdkMeterProvider.builder()
-            .registerMetricReader(PeriodicMetricReader.create(LoggingMetricExporter.create()))
-            .setResource(resource)
-            .build();
-    return OpenTelemetrySdk.builder()
-        .setTracerProvider(tracerProvider)
-        .setMeterProvider(meterProvider)
-        .build();
+    OpenTelemetrySdk existing = sdkInstance;
+    if (existing != null) {
+      return existing;
+    }
+    synchronized (INIT_LOCK) {
+      if (sdkInstance != null) {
+        return sdkInstance;
+      }
+      Resource resource =
+          Resource.getDefault()
+              .merge(Resource.create(Attributes.of(ServiceAttributes.SERVICE_NAME, serviceName)));
+      SdkTracerProvider tracerProvider =
+          SdkTracerProvider.builder()
+              .addSpanProcessor(SimpleSpanProcessor.create(LoggingSpanExporter.create()))
+              .setResource(resource)
+              .build();
+      SdkMeterProvider meterProvider =
+          SdkMeterProvider.builder()
+              .registerMetricReader(PeriodicMetricReader.create(LoggingMetricExporter.create()))
+              .setResource(resource)
+              .build();
+      sdkInstance =
+          OpenTelemetrySdk.builder()
+              .setTracerProvider(tracerProvider)
+              .setMeterProvider(meterProvider)
+              .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
+              .build();
+      return sdkInstance;
+    }
+  }
+
+  /** Flushes and closes the initialized OpenTelemetry tracer and meter providers, if any. */
+  public static void shutdown() {
+    OpenTelemetrySdk sdk;
+    synchronized (INIT_LOCK) {
+      sdk = sdkInstance;
+      sdkInstance = null;
+    }
+    if (sdk != null) {
+      sdk.getSdkTracerProvider().close();
+      sdk.getSdkMeterProvider().close();
+    }
   }
 
   /**

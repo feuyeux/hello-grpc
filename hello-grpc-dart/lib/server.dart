@@ -99,13 +99,29 @@ class HealthCheckService extends grpc_api.Service {
   Stream<List<int>> _watch(
     grpc.ServiceCall call,
     Future<List<int>> request,
-  ) async* {
-    await request;
-    // Emit one SERVING response and keep the stream open until the client
-    // cancels — this satisfies the Watch contract for a perpetually-serving
-    // server without requiring a full pub/sub mechanism.
-    yield _servingResponse;
-    await Future<void>.delayed(const Duration(days: 365));
+  ) {
+    late final StreamController<List<int>> controller;
+    controller = StreamController<List<int>>(
+      onListen: () async {
+        try {
+          await request;
+          if (!controller.isClosed) {
+            controller.add(_servingResponse);
+          }
+        } on Object catch (e, st) {
+          if (!controller.isClosed) {
+            controller.addError(e, st);
+            await controller.close();
+          }
+        }
+      },
+      onCancel: () async {
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+      },
+    );
+    return controller.stream;
   }
 }
 
@@ -385,6 +401,7 @@ class Server {
             credentials: Conn.isSecure
                 ? grpc.ChannelCredentials.secure(
                     certificates: await File(Conn.rootCertPath).readAsBytes(),
+                    authority: 'hello.grpc.io',
                   )
                 : const grpc.ChannelCredentials.insecure(),
             // Client-side HTTP/2 keepalive for the proxy backend channel.
@@ -451,9 +468,10 @@ class Server {
         await server.serve(address: '0.0.0.0', port: serverPort);
       }
 
+      final version = Utils.getVersion();
       _logger
         ..info('Server listening on port ${server.port}...')
-        ..info('Version: ${Utils.getVersion()}');
+        ..info('Version: $version');
     } on Exception catch (e, stackTrace) {
       _logger
         ..severe('Server failed to start: $e')
@@ -641,13 +659,14 @@ class LandingService extends LandingServiceBase {
         return;
       }
 
-      // Split input data by comma
+      // Split input data by comma and validate all items upfront before yielding
       final items = request.data.split(',');
+      final results = items.map(createResponse).toList();
 
       // Generate a response for each item
-      for (final item in items) {
+      for (final result in results) {
         final response = TalkResponse()..status = 200;
-        response.results.add(createResponse(item));
+        response.results.add(result);
         yield response;
       }
 

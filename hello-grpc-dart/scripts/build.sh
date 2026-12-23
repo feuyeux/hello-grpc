@@ -40,7 +40,7 @@ if [ "${VERBOSE}" = true ]; then
 fi
 
 # Clean if requested
-standard_clean ".dart_tool/" "build/" "lib/src/generated/"
+standard_clean ".dart_tool/" "build/"
 
 # Check if pubspec.lock exists and is older than pubspec.yaml
 if [ ! -f "pubspec.lock" ] || [ "pubspec.yaml" -nt "pubspec.lock" ]; then
@@ -52,7 +52,7 @@ fi
 
 # Check if proto generation is needed
 PROTO_PATH="../proto/landing.proto"
-PROTO_OUTPUT_DIR="./lib/src/generated"
+PROTO_OUTPUT_DIR="./lib/common"
 PROTO_DART_FILE="$PROTO_OUTPUT_DIR/landing.pb.dart"
 PROTO_GRPC_FILE="$PROTO_OUTPUT_DIR/landing.pbgrpc.dart"
 

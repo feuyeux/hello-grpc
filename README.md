@@ -36,7 +36,7 @@ Each implementation covers the same four RPC shapes and shared protobuf contract
 | 6   | [Python](hello-grpc-python)  | **[grpcio](https://pypi.org/project/grpcio-tools)**             | [PyCharm][12]    |
 | 7   | [Node.js](hello-grpc-nodejs) | **[@grpc/grpc-js](https://www.npmjs.com/package/@grpc/grpc-js)**      | [WebStorm][10]   |
 | 8   | [TypeScript](hello-grpc-ts)  | **[gRPC-js](https://www.npmjs.com/package/@grpc/grpc-js)**      | [WebStorm][10]   |
-| 9   | [Dart](hello-grpc-dart)      | **[grpc-dart](https://pub.dev/packages/grpc)**                  | [PyCharm][12]    |
+| 9   | [Dart](hello-grpc-dart)      | **[grpc-dart](https://pub.dev/packages/grpc)**                  | [Android Studio][46] / [VS Code][47] |
 | 10  | [Kotlin](hello-grpc-kotlin)  | **[gRPC-Kotlin](https://github.com/grpc/grpc-kotlin/releases)** | [IntelliJ IDEA][4]        |
 | 11  | [Swift](hello-grpc-swift)    | **[gRPC-Swift](https://github.com/grpc/grpc-swift/releases)**   | [Xcode][32]    |
 | 12  | [PHP](hello-grpc-php)        | **[gRPC-PHP](https://packagist.org/packages/grpc/grpc)**        | [PhpStorm][33]   |
@@ -111,7 +111,7 @@ owner-supplied token ([details](https://www.star-history.com/blog/github-stargaz
 [16]: <https://cmake.org/>
 [17]: <https://github.com/google/glog>
 [18]: <https://www.nuget.org/>
-[19]: <https://logging.apache.org/log>
+[19]: <https://logging.apache.org/log4net/>
 [20]: <https://www.jetbrains.com/rider/>
 [21]: <https://gradle.org/>
 [22]: <https://www.swift.org/package-manager/>
@@ -138,3 +138,5 @@ owner-supplied token ([details](https://www.star-history.com/blog/github-stargaz
 [43]: <https://docs.python.org/3/library/unittest.html>
 [44]: <https://docs.python.org/3/library/logging.html>
 [45]: <https://doc.rust-lang.org/book/ch11-00-testing.html>
+[46]: <https://developer.android.com/studio>
+[47]: <https://code.visualstudio.com/>

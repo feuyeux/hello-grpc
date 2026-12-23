@@ -82,6 +82,52 @@ namespace HelloServer
         /// <returns>A task representing the asynchronous operation</returns>
         private static async Task RunGrpcServerAsync(int port, bool useTls, LandingServiceImpl landingServiceImpl)
         {
+            X509Certificate2? serverCert = null;
+            if (useTls)
+            {
+                var certBasePath = GetCertBasePath();
+                var certPath = Path.Combine(certBasePath, "cert.pem");
+                var certKeyPath = Path.Combine(certBasePath, "private.pkcs8.key");
+                if (!File.Exists(certKeyPath))
+                {
+                    var fallbackKeyPath = Path.Combine(certBasePath, "private.key");
+                    if (File.Exists(fallbackKeyPath))
+                    {
+                        certKeyPath = fallbackKeyPath;
+                    }
+                }
+
+                try
+                {
+                    if (!File.Exists(certPath))
+                    {
+                        throw new FileNotFoundException($"TLS certificate file not found: {certPath}", certPath);
+                    }
+                    if (!File.Exists(certKeyPath))
+                    {
+                        throw new FileNotFoundException($"TLS private key file not found: {certKeyPath}", certKeyPath);
+                    }
+
+                    serverCert = X509Certificate2.CreateFromPemFile(certPath, certKeyPath);
+                    Logger.Info($"TLS certificate loaded successfully: {certPath}");
+                }
+                catch (Exception ex)
+                {
+                    if (Environment.GetEnvironmentVariable("GRPC_HELLO_INSECURE_FALLBACK") == "Y")
+                    {
+                        Logger.Warn($"TLS setup failed: {ex.Message}. GRPC_HELLO_INSECURE_FALLBACK=Y - falling back to insecure server.");
+                        useTls = false;
+                        serverCert = null;
+                    }
+                    else
+                    {
+                        Logger.Error($"TLS was requested but could not be configured: {ex.Message}. " +
+                            "Set CERT_BASE_PATH to the certificate directory, or set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow an insecure server.");
+                        throw;
+                    }
+                }
+            }
+
             try
             {
                 var builder = WebApplication.CreateBuilder();
@@ -137,38 +183,10 @@ namespace HelloServer
                     {
                         listenOptions.Protocols = HttpProtocols.Http2;
 
-                        if (useTls)
+                        if (useTls && serverCert != null)
                         {
-                            try
-                            {
-                                if (File.Exists(CertPath) && File.Exists(CertKeyPath))
-                                {
-                                    try
-                                    {
-                                        // Load certificate with private key using CreateFromPemFile
-                                        var serverCert = X509Certificate2.CreateFromPemFile(CertPath, CertKeyPath);
-
-                                        listenOptions.UseHttps(serverCert);
-                                        Logger.Info($"TLS certificate configured: {CertPath}");
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        Logger.Error($"Failed to load certificate: {ex.Message}");
-                                        Logger.Warn("Falling back to development certificate");
-                                        listenOptions.UseHttps();
-                                    }
-                                }
-                                else
-                                {
-                                    Logger.Warn($"TLS certificate files not found, using development certificate");
-                                    listenOptions.UseHttps();
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Error($"TLS configuration failed, using insecure connection: {ex.Message}");
-                                listenOptions.Protocols = HttpProtocols.Http2;
-                            }
+                            listenOptions.UseHttps(serverCert);
+                            Logger.Info("TLS configured on Kestrel listener");
                         }
                     });
                 });
@@ -187,7 +205,7 @@ namespace HelloServer
                 // Start the server without waiting
                 var serverTask = app.RunAsync();
 
-                // Wait for manual shutdown signal
+                // Wait for shutdown signal
                 ShutdownEvent.WaitOne();
 
                 // Clean up etcd registration
@@ -195,10 +213,16 @@ namespace HelloServer
 
                 // Stop the server gracefully
                 await app.StopAsync();
+                await serverTask;
             }
             catch (Exception ex)
             {
                 Logger.Error($"Failed to start ASP.NET Core gRPC server: {ex}");
+                throw;
+            }
+            finally
+            {
+                serverCert?.Dispose();
             }
         }
 
@@ -251,14 +275,28 @@ namespace HelloServer
             bool useTls = tlsEnabled == "Y";
             Logger.Info($"Starting {(useTls ? "secure" : "insecure")} gRPC server on port {port} [version: {Utils.GetVersion()}]");
 
+            // Wire shutdown signals so graceful shutdown and etcd cleanup actually run
+            Console.CancelKeyPress += (_, e) =>
+            {
+                Logger.Info("Received CancelKeyPress signal, initiating graceful shutdown...");
+                e.Cancel = true;
+                ShutdownEvent.Set();
+            };
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                Logger.Info("Process exiting, initiating graceful shutdown...");
+                ShutdownEvent.Set();
+            };
+
             try
             {
                 // Start ASP.NET Core gRPC server
-                RunGrpcServerAsync(int.Parse(port), useTls, landingServiceImpl).Wait();
+                RunGrpcServerAsync(int.Parse(port), useTls, landingServiceImpl).GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
                 Logger.Error($"Server startup failed: {ex}");
+                _etcdCts?.Cancel();
                 Environment.Exit(1);
             }
         }

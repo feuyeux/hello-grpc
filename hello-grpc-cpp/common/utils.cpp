@@ -6,8 +6,12 @@
 #include "utils.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <list>
 #include <map>
@@ -41,24 +45,26 @@ std::string Utils::hello(int index) {
 }
 
 std::string Utils::uuid() {
-  std::random_device rd;
-  std::mt19937 gen(rd());
-  unsigned char bytes[16];
-  std::generate(std::begin(bytes), std::end(bytes), std::ref(gen));
+  thread_local std::mt19937 gen(std::random_device{}());
+  std::uniform_int_distribution<unsigned int> dist(0, 255);
 
-  std::string uuid_str;
-  uuid_str += std::to_string((bytes[6] & 0x0F) << 4 | (bytes[7] & 0x0F));
-  uuid_str += "-";
-  uuid_str += std::to_string((bytes[8] & 0x3F) << 4 | (bytes[9] & 0x0F));
-  uuid_str += "-";
-  uuid_str += std::to_string((bytes[10] & 0x3F) << 4 | (bytes[11] & 0x0F));
-  uuid_str += "-";
-  uuid_str += std::to_string((bytes[12] & 0x3F) << 4 | (bytes[13] & 0x0F));
-  uuid_str += "-";
-  uuid_str += std::to_string(bytes[14] >> 4);
-  uuid_str += std::to_string(bytes[14] & 0x0F);
+  std::array<unsigned char, 16> bytes{};
+  for (auto &b : bytes) {
+    b = static_cast<unsigned char>(dist(gen));
+  }
 
-  return uuid_str;
+  // RFC-4122 version 4 UUID
+  bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40);
+  bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
+
+  char buf[37];
+  std::snprintf(
+      buf, sizeof(buf),
+      "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+      bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+      bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13],
+      bytes[14], bytes[15]);
+  return std::string(buf);
 }
 
 std::string Utils::thanks(std::string key) {
@@ -87,13 +93,16 @@ int Utils::random(int n) {
   if (n <= 0) {
     return 0;
   }
-  return rand() % (n + 1);
+  thread_local std::mt19937 gen(std::random_device{}());
+  std::uniform_int_distribution<int> dist(0, n);
+  return dist(gen);
 }
 
-long Utils::now() {
+int64_t Utils::now() {
   const auto now = std::chrono::system_clock::now();
-  auto value = now.time_since_epoch().count();
-  return value;
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             now.time_since_epoch())
+      .count();
 }
 
 std::string Utils::getServerHost() {
@@ -139,11 +148,11 @@ std::string Utils::getVersion() {
 
 void Utils::initLog(char *const *argv) {
   // Ensure log directory exists
+  std::error_code ec;
+  std::filesystem::create_directories("log", ec);
 #ifdef _WIN32
-  system("if not exist log mkdir log");
   FLAGS_log_dir = "log\\";
 #else
-  system("mkdir -p log");
   FLAGS_log_dir = "log/";
 #endif
 

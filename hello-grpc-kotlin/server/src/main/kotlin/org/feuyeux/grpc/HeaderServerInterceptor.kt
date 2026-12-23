@@ -22,6 +22,9 @@ class HeaderServerInterceptor : ServerInterceptor {
             }
         }
         for (keyName in requestHeaders.keys()) {
+            if (keyName.endsWith(Metadata.BINARY_HEADER_SUFFIX)) {
+                continue
+            }
             val key = Metadata.Key.of(keyName, Metadata.ASCII_STRING_MARSHALLER)
             val metadata = requestHeaders.get(key)
             logger.info("->H ${key.name()}:${metadata}")

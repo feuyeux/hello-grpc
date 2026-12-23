@@ -409,8 +409,8 @@ main() {
     check_dependencies
     
     # 检查原始图标文件
-    local tauri_icon="$SCRIPT_PATH/../diagram/hello_grpc_blue.png"
-    local flutter_icon="$SCRIPT_PATH/../diagram/hello_grpc_red.png"
+    local tauri_icon="$SCRIPT_PATH/../doc/diagram/hello_grpc_blue.png"
+    local flutter_icon="$SCRIPT_PATH/../doc/diagram/hello_grpc_red.png"
     
     if [ ! -f "$tauri_icon" ]; then
         log_error "Tauri 图标文件不存在: $tauri_icon"
@@ -471,7 +471,7 @@ clean_icons() {
     rm -rf "$SCRIPT_PATH/hello-grpc-tauri/src-tauri/icons"
     
     # 清理 Flutter 图标
-    rm -rf "$SCRIPT_PATH/hello-grpc-flutter/android/app/src/main/res/mipmap-*"
+    rm -rf "$SCRIPT_PATH/hello-grpc-flutter/android/app/src/main/res"/mipmap-*
     rm -rf "$SCRIPT_PATH/hello-grpc-flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset"
     rm -rf "$SCRIPT_PATH/hello-grpc-flutter/web/icons"
     rm -f "$SCRIPT_PATH/hello-grpc-flutter/web/favicon.png"

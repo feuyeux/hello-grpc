@@ -42,14 +42,13 @@ namespace HelloClient
             this._client = client;
         }
 
-        public static void Main()
+        public static async Task<int> Main()
         {
             // Configure log4net
             ConfigureLogging();
 
             Log.Info($"Starting gRPC client [version: {Utils.GetVersion()}]");
 
-            ProtoClient? protoClient = null;
             bool success = false;
 
             // Attempt to establish connection and run all patterns
@@ -59,15 +58,15 @@ namespace HelloClient
 
                 try
                 {
-                    var channel = Connection.GetChannel();
-                    protoClient = new ProtoClient(new LandingService.LandingServiceClient(channel));
+                    using var channel = Connection.GetChannel();
+                    var protoClient = new ProtoClient(new LandingService.LandingServiceClient(channel));
 
                     // Run all the gRPC patterns
-                    RunGrpcCalls(protoClient, RequestDelayMs, IterationCount).Wait();
+                    await RunGrpcCalls(protoClient, RequestDelayMs, IterationCount);
                     success = true;
 
                     // Cleanup
-                    channel.ShutdownAsync().Wait();
+                    await channel.ShutdownAsync();
                     break; // Success, no retry needed
                 }
                 catch (Exception e)
@@ -76,7 +75,7 @@ namespace HelloClient
                     if (attempt < RetryAttempts)
                     {
                         Log.Info($"Retrying in {RetryDelayMs}ms...");
-                        Task.Delay(RetryDelayMs).Wait();
+                        await Task.Delay(RetryDelayMs);
                     }
                     else
                     {
@@ -88,10 +87,11 @@ namespace HelloClient
             if (!success)
             {
                 Log.Error("Failed to execute all gRPC calls successfully");
-                Environment.Exit(1);
+                return 1;
             }
 
             Log.Info("Client execution completed successfully");
+            return 0;
         }
 
         /// <summary>
@@ -178,7 +178,7 @@ namespace HelloClient
             var stopwatch = Stopwatch.StartNew();
             try
             {
-                var response = _client.Talk(request, BuildHeaders());
+                var response = _client.Talk(request, BuildHeaders(), deadline: DateTime.UtcNow.AddSeconds(RequestTimeoutSeconds));
                 stopwatch.Stop();
                 Log.Info($"Unary call successful in {stopwatch.ElapsedMilliseconds}ms");
                 return response;
@@ -204,7 +204,7 @@ namespace HelloClient
 
             try
             {
-                using var call = _client.TalkOneAnswerMore(request, BuildHeaders());
+                using var call = _client.TalkOneAnswerMore(request, BuildHeaders(), deadline: DateTime.UtcNow.AddSeconds(RequestTimeoutSeconds));
                 var responseStream = call.ResponseStream;
 
                 while (await responseStream.MoveNext())
@@ -240,7 +240,7 @@ namespace HelloClient
 
             try
             {
-                using var call = _client.TalkMoreAnswerOne(BuildHeaders());
+                using var call = _client.TalkMoreAnswerOne(BuildHeaders(), deadline: DateTime.UtcNow.AddSeconds(RequestTimeoutSeconds));
 
                 foreach (var request in requests)
                 {
@@ -280,7 +280,7 @@ namespace HelloClient
 
             try
             {
-                using var call = _client.TalkBidirectional(BuildHeaders());
+                using var call = _client.TalkBidirectional(BuildHeaders(), deadline: DateTime.UtcNow.AddSeconds(RequestTimeoutSeconds));
 
                 // Start receiving responses in a separate task
                 var responseReaderTask = Task.Run(async () =>

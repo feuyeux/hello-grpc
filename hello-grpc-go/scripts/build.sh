@@ -90,12 +90,8 @@ if [ "$CLEAN_BUILD" = true ]; then
     rm -rf bin/ common/pb/
 fi
 
-# Configure GOPROXY for faster downloads in some regions
-export GOPROXY=https://mirrors.aliyun.com/goproxy/
-
-# Ensure dependencies are up-to-date
-log_build "Updating Go modules..."
-go mod tidy
+# Configure GOPROXY if not already set
+export GOPROXY="${GOPROXY:-https://mirrors.aliyun.com/goproxy/}"
 
 # Create pb directory for generated code
 ensure_dir "./common/pb"
@@ -149,7 +145,7 @@ CLIENT_NEEDS_BUILD=true
 if [ "$CLEAN_BUILD" = false ]; then
     if [ -f "$SERVER_BIN" ]; then
         # Check if any Go files are newer than the binary
-        if [ -z "$(find ./server ./common -name "*.go" -newer "$SERVER_BIN" 2>/dev/null)" ]; then
+        if [ -z "$(find ./server ./common ./conn ./etcd -name "*.go" -newer "$SERVER_BIN" 2>/dev/null)" ]; then
             SERVER_NEEDS_BUILD=false
             log_debug "Server binary is up to date"
         fi
@@ -157,7 +153,7 @@ if [ "$CLEAN_BUILD" = false ]; then
     
     if [ -f "$CLIENT_BIN" ]; then
         # Check if any Go files are newer than the binary
-        if [ -z "$(find ./client ./common -name "*.go" -newer "$CLIENT_BIN" 2>/dev/null)" ]; then
+        if [ -z "$(find ./client ./common ./conn ./etcd -name "*.go" -newer "$CLIENT_BIN" 2>/dev/null)" ]; then
             CLIENT_NEEDS_BUILD=false
             log_debug "Client binary is up to date"
         fi

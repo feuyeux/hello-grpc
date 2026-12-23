@@ -13,10 +13,9 @@
 
 import * as grpc from '@grpc/grpc-js';
 import { TalkRequest, TalkResponse } from './proto/landing_pb';
-import { logger, RESILIENCE_OPTIONS } from './lib/conn';
-import { buildLinkRequests, getVersion, randomId } from './lib/utils';
+import { createClient, logger } from './lib/conn';
+import { buildLinkRequests, getVersion } from './lib/utils';
 import { LandingServiceClient } from './proto/landing_grpc_pb';
-import { createClientCredentials } from './lib/tls';
 import { otelEnabled, initOtel } from './lib/otel';
 
 // Initialize OpenTelemetry when GRPC_HELLO_OTEL=Y. Must run before
@@ -33,9 +32,6 @@ const ITERATION_COUNT = 3;
 const REQUEST_DELAY_MS = 200;
 const SEND_DELAY_MS = 2;
 const REQUEST_TIMEOUT_SECONDS = 5;
-const DEFAULT_BATCH_SIZE = 5;
-const DEFAULT_SERVER_HOST = 'localhost';
-const DEFAULT_SERVER_PORT = '9996';
 
 // Client instance
 let client: LandingServiceClient;
@@ -81,6 +77,8 @@ async function main(): Promise<void> {
     setupSignalHandling();
     logger.info('Starting gRPC client [version: %s]', getVersion());
 
+    let succeeded = false;
+
     // Retry logic for connection
     for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
         if (shutdownRequested) {
@@ -90,29 +88,42 @@ async function main(): Promise<void> {
 
         logger.info('Connection attempt %d/%d', attempt, RETRY_ATTEMPTS);
 
+        let attemptClient: LandingServiceClient | null = null;
         try {
-            client = await createGrpcClient();
+            attemptClient = await createClient();
+            client = attemptClient;
 
             // Run all gRPC patterns
             const success = await runGrpcCalls(REQUEST_DELAY_MS, ITERATION_COUNT);
 
-            if (success || shutdownRequested) {
+            if (success) {
+                succeeded = true;
+                break;
+            }
+            if (shutdownRequested) {
                 break;
             }
         } catch (err) {
             logger.error('Connection attempt %d failed: %s', attempt,
                 err instanceof Error ? err.message : String(err));
-            if (attempt < RETRY_ATTEMPTS && !shutdownRequested) {
-                logger.info('Retrying in %d seconds...', RETRY_DELAY_SECONDS);
-                await sleep(RETRY_DELAY_SECONDS * 1000);
+        } finally {
+            if (attemptClient) {
+                attemptClient.close();
             }
+        }
+
+        if (attempt < RETRY_ATTEMPTS && !shutdownRequested) {
+            logger.info('Retrying in %d seconds...', RETRY_DELAY_SECONDS);
+            await sleep(RETRY_DELAY_SECONDS * 1000);
         }
     }
 
     if (shutdownRequested) {
         logger.info('Client execution was cancelled');
-    } else {
+    } else if (succeeded) {
         logger.info('Client execution completed successfully');
+    } else {
+        throw new Error(`All ${RETRY_ATTEMPTS} connection attempts failed`);
     }
 }
 
@@ -210,7 +221,8 @@ function executeServerStreamingCall(request: TalkRequest): Promise<void> {
             request.getData(), request.getMeta());
         const startTime = Date.now();
 
-        const stream = client.talkOneAnswerMore(request, metadata);
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        const stream = client.talkOneAnswerMore(request, metadata, { deadline });
         let responseCount = 0;
 
         stream.on('data', (response: TalkResponse) => {
@@ -253,7 +265,23 @@ function executeClientStreamingCall(requests: TalkRequest[]): Promise<TalkRespon
         logger.info('Starting client streaming with %d requests', requests.length);
         const startTime = Date.now();
 
-        const call = client.talkMoreAnswerOne(metadata, (err, response) => {
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        let sendTimer: NodeJS.Timeout | null = null;
+        let streamClosed = false;
+        let settled = false;
+
+        const cleanupTimer = () => {
+            streamClosed = true;
+            if (sendTimer !== null) {
+                clearTimeout(sendTimer);
+                sendTimer = null;
+            }
+        };
+
+        const call = client.talkMoreAnswerOne(metadata, { deadline }, (err, response) => {
+            cleanupTimer();
+            if (settled) return;
+            settled = true;
             const duration = Date.now() - startTime;
 
             if (err) {
@@ -267,6 +295,9 @@ function executeClientStreamingCall(requests: TalkRequest[]): Promise<TalkRespon
         });
 
         call.on('error', (err: Error) => {
+            cleanupTimer();
+            if (settled) return;
+            settled = true;
             logError(err, requestId, 'TalkMoreAnswerOne');
             reject(err);
         });
@@ -274,6 +305,10 @@ function executeClientStreamingCall(requests: TalkRequest[]): Promise<TalkRespon
         // Send all requests
         let requestCount = 0;
         const sendNext = () => {
+            sendTimer = null;
+            if (streamClosed) {
+                return;
+            }
             if (requestCount < requests.length && !shutdownRequested) {
                 const request = requests[requestCount];
                 requestCount++;
@@ -281,11 +316,12 @@ function executeClientStreamingCall(requests: TalkRequest[]): Promise<TalkRespon
                     requestCount, request.getData(), request.getMeta());
                 call.write(request);
 
-                setTimeout(sendNext, SEND_DELAY_MS);
+                sendTimer = setTimeout(sendNext, SEND_DELAY_MS);
             } else {
                 if (shutdownRequested) {
                     logger.info('Client streaming cancelled');
                 }
+                streamClosed = true;
                 call.end();
             }
         };
@@ -307,12 +343,24 @@ function executeBidirectionalStreamingCall(requests: TalkRequest[]): Promise<voi
         logger.info('Starting bidirectional streaming with %d requests', requests.length);
         const startTime = Date.now();
 
-        const call = client.talkBidirectional(metadata);
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        const call = client.talkBidirectional(metadata, { deadline });
         let responseCount = 0;
+        let sendTimer: NodeJS.Timeout | null = null;
+        let streamClosed = false;
+
+        const cleanupTimer = () => {
+            streamClosed = true;
+            if (sendTimer !== null) {
+                clearTimeout(sendTimer);
+                sendTimer = null;
+            }
+        };
 
         call.on('data', (response: TalkResponse) => {
             if (shutdownRequested) {
                 logger.info('Bidirectional streaming cancelled');
+                cleanupTimer();
                 call.cancel();
                 resolve();
                 return;
@@ -324,11 +372,13 @@ function executeBidirectionalStreamingCall(requests: TalkRequest[]): Promise<voi
         });
 
         call.on('error', (err: Error) => {
+            cleanupTimer();
             logError(err, requestId, 'TalkBidirectional');
             reject(err);
         });
 
         call.on('end', () => {
+            cleanupTimer();
             const duration = Date.now() - startTime;
             logger.info('Bidirectional streaming completed in %dms', duration);
             resolve();
@@ -337,6 +387,10 @@ function executeBidirectionalStreamingCall(requests: TalkRequest[]): Promise<voi
         // Send all requests
         let requestCount = 0;
         const sendNext = () => {
+            sendTimer = null;
+            if (streamClosed) {
+                return;
+            }
             if (requestCount < requests.length && !shutdownRequested) {
                 const request = requests[requestCount];
                 requestCount++;
@@ -344,11 +398,12 @@ function executeBidirectionalStreamingCall(requests: TalkRequest[]): Promise<voi
                     requestCount, request.getData(), request.getMeta());
                 call.write(request);
 
-                setTimeout(sendNext, SEND_DELAY_MS);
+                sendTimer = setTimeout(sendNext, SEND_DELAY_MS);
             } else {
                 if (shutdownRequested) {
                     logger.info('Bidirectional streaming cancelled');
                 }
+                streamClosed = true;
                 call.end();
             }
         };
@@ -392,39 +447,6 @@ function logError(error: Error, requestId: string, method: string): void {
         method,
         grpcError.code || 'UNKNOWN',
         grpcError.message);
-}
-
-/**
- * Create and configure the gRPC client
- */
-async function createGrpcClient(): Promise<LandingServiceClient> {
-    const secure = process.env.GRPC_HELLO_SECURE === 'Y';
-    const serverHost = process.env.GRPC_SERVER || DEFAULT_SERVER_HOST;
-    const serverPort = process.env.GRPC_SERVER_PORT || DEFAULT_SERVER_PORT;
-    const address = `${serverHost}:${serverPort}`;
-
-    logger.info('Connecting to server: %s', address);
-    logger.info('TLS Mode: %s', secure ? 'Enabled' : 'Disabled');
-
-    if (secure) {
-        try {
-            const { credentials, options } = createClientCredentials();
-            logger.info('Created TLS credentials successfully');
-            return new LandingServiceClient(address, credentials, options);
-        } catch (error) {
-            if (process.env.GRPC_HELLO_INSECURE_FALLBACK === 'Y') {
-                logger.error('Failed to create secure client: %s. GRPC_HELLO_INSECURE_FALLBACK=Y - falling back to insecure',
-                    error instanceof Error ? error.message : String(error));
-                return new LandingServiceClient(address, grpc.credentials.createInsecure(), RESILIENCE_OPTIONS);
-            }
-            logger.error('Failed to create secure client: %s. Set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow an insecure connection',
-                error instanceof Error ? error.message : String(error));
-            throw error;
-        }
-    } else {
-        logger.info('Using insecure connection');
-        return new LandingServiceClient(address, grpc.credentials.createInsecure(), RESILIENCE_OPTIONS);
-    }
 }
 
 // Start the client

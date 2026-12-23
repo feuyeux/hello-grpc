@@ -64,46 +64,49 @@ public class ProtoClient {
   static void main() {
     log.info("Starting gRPC client [version: {}]", getVersion());
 
-    ProtoClient protoClient = null;
     boolean success = false;
 
-    // Attempt to establish connection and run all patterns
-    for (int attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
-      log.info("Connection attempt {}/{}", attempt, RETRY_ATTEMPTS);
+    try {
+      // Attempt to establish connection and run all patterns
+      for (int attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
+        log.info("Connection attempt {}/{}", attempt, RETRY_ATTEMPTS);
 
-      try {
-        protoClient = new ProtoClient();
+        ProtoClient protoClient = null;
+        try {
+          protoClient = new ProtoClient();
 
-        // Run all the gRPC patterns
-        runGrpcCalls(protoClient, REQUEST_DELAY_MS, ITERATION_COUNT);
-        success = true;
-        break; // Success, no retry needed
+          // Run all the gRPC patterns
+          runGrpcCalls(protoClient, REQUEST_DELAY_MS, ITERATION_COUNT);
+          success = true;
+          break; // Success, no retry needed
 
-      } catch (Exception e) {
-        log.error("Connection attempt {} failed: {}", attempt, e.getMessage());
-        if (attempt < RETRY_ATTEMPTS) {
-          log.info("Retrying in {}ms...", RETRY_DELAY_MS);
-          try {
-            Thread.sleep(RETRY_DELAY_MS);
-          } catch (InterruptedException ie) {
-            log.info("Client shutting down, aborting retries");
-            Thread.currentThread().interrupt();
-            break;
+        } catch (Exception e) {
+          log.error("Connection attempt {} failed: {}", attempt, e.getMessage());
+          if (attempt < RETRY_ATTEMPTS) {
+            log.info("Retrying in {}ms...", RETRY_DELAY_MS);
+            try {
+              Thread.sleep(RETRY_DELAY_MS);
+            } catch (InterruptedException ie) {
+              log.info("Client shutting down, aborting retries");
+              Thread.currentThread().interrupt();
+              break;
+            }
+          } else {
+            log.error("Maximum connection attempts reached, exiting");
           }
-        } else {
-          log.error("Maximum connection attempts reached, exiting");
+        } finally {
+          if (protoClient != null) {
+            try {
+              protoClient.shutdown();
+            } catch (InterruptedException e) {
+              log.error("Error during shutdown", e);
+              Thread.currentThread().interrupt();
+            }
+          }
         }
       }
-    }
-
-    // Cleanup
-    if (protoClient != null) {
-      try {
-        protoClient.shutdown();
-      } catch (InterruptedException e) {
-        log.error("Error during shutdown", e);
-        Thread.currentThread().interrupt();
-      }
+    } finally {
+      org.feuyeux.grpc.common.OtelSupport.shutdown();
     }
 
     if (!success) {
@@ -170,7 +173,8 @@ public class ProtoClient {
 
     long startTime = System.currentTimeMillis();
     try {
-      TalkResponse response = blockingStub.talk(request);
+      TalkResponse response =
+          blockingStub.withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS).talk(request);
       long duration = System.currentTimeMillis() - startTime;
       log.info("Unary call successful in {}ms", duration);
       return response;
@@ -198,7 +202,10 @@ public class ProtoClient {
     int responseCount = 0;
 
     try {
-      Iterator<TalkResponse> responses = blockingStub.talkOneAnswerMore(request);
+      Iterator<TalkResponse> responses =
+          blockingStub
+              .withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+              .talkOneAnswerMore(request);
 
       while (responses.hasNext()) {
         TalkResponse response = responses.next();
@@ -259,6 +266,7 @@ public class ProtoClient {
         };
 
     StreamObserver<TalkRequest> requestObserver = asyncStub.talkMoreAnswerOne(responseObserver);
+    boolean completed = false;
 
     try {
       int requestCount = 0;
@@ -275,6 +283,7 @@ public class ProtoClient {
 
       // Close the stream and wait for response
       requestObserver.onCompleted();
+      completed = true;
 
       if (!finishLatch.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
         throw new RuntimeException("Client streaming timed out");
@@ -290,10 +299,14 @@ public class ProtoClient {
       return responseHolder[0];
 
     } catch (InterruptedException e) {
-      requestObserver.onError(e);
+      if (!completed) {
+        requestObserver.onError(e);
+      }
       throw e;
     } catch (Exception e) {
-      requestObserver.onError(e);
+      if (!completed) {
+        requestObserver.onError(e);
+      }
       throw new RuntimeException(e);
     }
   }
@@ -340,6 +353,7 @@ public class ProtoClient {
         };
 
     StreamObserver<TalkRequest> requestObserver = asyncStub.talkBidirectional(responseObserver);
+    boolean completed = false;
 
     try {
       int requestCount = 0;
@@ -357,6 +371,7 @@ public class ProtoClient {
       // Close sending side of stream
       log.info("Closing send side of bidirectional stream");
       requestObserver.onCompleted();
+      completed = true;
 
       // Wait for receiving side to complete
       if (!finishLatch.await(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
@@ -371,10 +386,14 @@ public class ProtoClient {
       log.info("Bidirectional streaming completed in {}ms", duration);
 
     } catch (InterruptedException e) {
-      requestObserver.onError(e);
+      if (!completed) {
+        requestObserver.onError(e);
+      }
       throw e;
     } catch (Exception e) {
-      requestObserver.onError(e);
+      if (!completed) {
+        requestObserver.onError(e);
+      }
       throw new RuntimeException(e);
     }
   }

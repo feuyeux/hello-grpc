@@ -4,6 +4,7 @@ import static org.feuyeux.grpc.common.HelloUtils.getAnswerMap;
 import static org.feuyeux.grpc.common.HelloUtils.getHelloList;
 
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.metrics.LongCounter;
@@ -89,7 +90,13 @@ public class LandingServiceImpl extends LandingServiceGrpc.LandingServiceImplBas
               .build();
     } else {
       // Forward request to backend service
-      response = blockingStub.talk(request);
+      try {
+        response = blockingStub.talk(request);
+      } catch (StatusRuntimeException e) {
+        logger.error("Error forwarding unary call to backend", e);
+        responseObserver.onError(e);
+        return;
+      }
     }
 
     responseObserver.onNext(response);
@@ -127,8 +134,14 @@ public class LandingServiceImpl extends LandingServiceGrpc.LandingServiceImplBas
       }
     } else {
       // Forward request to backend service
-      Iterator<TalkResponse> responseIterator = blockingStub.talkOneAnswerMore(request);
-      responseIterator.forEachRemaining(responseObserver::onNext);
+      try {
+        Iterator<TalkResponse> responseIterator = blockingStub.talkOneAnswerMore(request);
+        responseIterator.forEachRemaining(responseObserver::onNext);
+      } catch (StatusRuntimeException e) {
+        logger.error("Error forwarding server streaming call to backend", e);
+        responseObserver.onError(e);
+        return;
+      }
     }
 
     responseObserver.onCompleted();
@@ -267,6 +280,9 @@ public class LandingServiceImpl extends LandingServiceGrpc.LandingServiceImplBas
 
         @Override
         public void onNext(TalkRequest request) {
+          if (failed) {
+            return;
+          }
           logger.info(
               "Bidirectional streaming request - data: {}, meta: {}",
               request.getData(),
@@ -354,7 +370,7 @@ public class LandingServiceImpl extends LandingServiceGrpc.LandingServiceImplBas
 
     // Build and return result
     return TalkResult.newBuilder()
-        .setId(System.nanoTime())
+        .setId(System.currentTimeMillis())
         .setType(ResultType.OK)
         .putAllKv(kv)
         .build();

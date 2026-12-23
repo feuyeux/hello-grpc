@@ -3,13 +3,16 @@
  * @brief Unit tests for utility functions
  */
 
+#include <cstdint>
 #include <iostream>
+#include <regex>
 #include <string>
 
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <glog/logging.h>
 
+#include "error_mapper.h"
 #include "grpcpp/grpcpp.h"
 #include "utils.h"
 
@@ -40,7 +43,73 @@ TEST_CASE("gRPC version is retrieved correctly", "[grpc-version]") {
   REQUIRE(version.length() > 13);
 }
 
-int main(__attribute__((unused)) int argc, char **argv) {
+TEST_CASE("Utils::uuid generates valid RFC-4122 v4 hex UUIDs", "[uuid]") {
+  const std::regex uuid_re(
+      "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$");
+  const std::string id1 = hello::Utils::uuid();
+  const std::string id2 = hello::Utils::uuid();
+
+  REQUIRE(id1.size() == 36);
+  REQUIRE(std::regex_match(id1, uuid_re));
+  REQUIRE(std::regex_match(id2, uuid_re));
+  REQUIRE(id1 != id2);
+}
+
+TEST_CASE("Utils::now returns epoch milliseconds", "[now]") {
+  const int64_t t1 = hello::Utils::now();
+  const int64_t t2 = hello::Utils::now();
+
+  // Must be after 2023-11-14T22:13:20Z in milliseconds (13 digits)
+  REQUIRE(t1 > 1700000000000LL);
+  REQUIRE(t2 >= t1);
+}
+
+TEST_CASE("ErrorMapper maps statuses and retries transient errors", "[error-mapper]") {
+  REQUIRE(hello::ErrorMapper::MapGrpcError(grpc::Status::OK) == "Success");
+  REQUIRE(hello::ErrorMapper::MapGrpcError(
+              grpc::Status(grpc::StatusCode::UNAVAILABLE, "down")) ==
+          "Service unavailable: down");
+  REQUIRE(hello::ErrorMapper::MapGrpcError(
+              grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "")) ==
+          "Invalid request parameters");
+
+  REQUIRE(hello::ErrorMapper::IsRetryableError(
+      grpc::Status(grpc::StatusCode::UNAVAILABLE, "temp")));
+  REQUIRE(hello::ErrorMapper::IsRetryableError(
+      grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED, "timeout")));
+  REQUIRE_FALSE(hello::ErrorMapper::IsRetryableError(grpc::Status::OK));
+  REQUIRE_FALSE(hello::ErrorMapper::IsRetryableError(
+      grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "bad")));
+
+  hello::RetryConfig cfg{2, std::chrono::milliseconds(1),
+                         std::chrono::milliseconds(5), 2.0};
+  int attempts = 0;
+  grpc::Status status = hello::ErrorMapper::RetryWithBackoff(
+      "test-op",
+      [&attempts]() {
+        attempts++;
+        if (attempts < 2) {
+          return grpc::Status(grpc::StatusCode::UNAVAILABLE, "try again");
+        }
+        return grpc::Status::OK;
+      },
+      cfg);
+  REQUIRE(status.ok());
+  REQUIRE(attempts == 2);
+
+  int non_retry_attempts = 0;
+  grpc::Status non_retry = hello::ErrorMapper::RetryWithBackoff(
+      "non-retry-op",
+      [&non_retry_attempts]() {
+        non_retry_attempts++;
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "bad");
+      },
+      cfg);
+  REQUIRE(non_retry.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+  REQUIRE(non_retry_attempts == 1);
+}
+
+int main(int argc, char **argv) {
   // Initialize logging
   hello::Utils::initLog(argv);
 

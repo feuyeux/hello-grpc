@@ -42,12 +42,11 @@ extra["jacksonVersion"] = "2.16.1"
 
 allprojects {
     repositories {
+        mavenCentral()
         maven {
             // https://developer.aliyun.com/mvn/guide
             url = uri("https://maven.aliyun.com/repository/public")
-            isAllowInsecureProtocol = true
         }
-        mavenCentral()
         gradlePluginPortal()
         google()
     }

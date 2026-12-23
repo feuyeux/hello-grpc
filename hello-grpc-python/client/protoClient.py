@@ -25,6 +25,8 @@ import signal
 import sys
 import time
 
+import grpc
+
 # Add the parent directory to the Python path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -45,8 +47,8 @@ logger.setLevel(logging.INFO)
 console = logging.StreamHandler()
 console.setLevel(logging.INFO)
 formatter = logging.Formatter(
-    "[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S.%f",
+    "[%(asctime)s.%(msecs)03d] [%(levelname)s] [%(name)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 console.setFormatter(formatter)
 logger.addHandler(console)
@@ -381,6 +383,9 @@ def run():
         try:
             # Create a gRPC channel and stub
             channel = connection.build_channel()
+            interceptor = otel.client_interceptor()
+            if interceptor is not None:
+                channel = grpc.intercept_channel(channel, interceptor)
             stub = landing_pb2_grpc.LandingServiceStub(channel)
 
             # Run all the gRPC patterns
@@ -388,6 +393,12 @@ def run():
 
             if success or shutdown_requested:
                 break  # Success or deliberate cancellation, no retry needed
+
+            if attempt < RETRY_ATTEMPTS:
+                logger.info("Retrying in %ds...", RETRY_DELAY_SECONDS)
+                time.sleep(RETRY_DELAY_SECONDS)
+            else:
+                logger.error("Maximum connection attempts reached, exiting")
 
         except Exception as e:
             logger.error("Connection attempt %d failed: %s", attempt, e)

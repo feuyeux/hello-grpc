@@ -49,6 +49,22 @@ const defaultRetryServiceConfig = `{
 	  }
 	}]}`
 
+// defaultDiscoveryServiceConfig enables round-robin load balancing alongside
+// transparent client retries for etcd-discovered backends.
+const defaultDiscoveryServiceConfig = `{
+	"loadBalancingPolicy": "round_robin",
+	"methodConfig": [{
+	  "name": [{"service": "hello.LandingService"}],
+	  "waitForReady": true,
+	  "retryPolicy": {
+		  "MaxAttempts": 4,
+		  "InitialBackoff": ".1s",
+		  "MaxBackoff": "1s",
+		  "BackoffMultiplier": 2.0,
+		  "RetryableStatusCodes": [ "UNAVAILABLE" ]
+	  }
+	}]}`
+
 // defaultKeepaliveParams keeps idle HTTP/2 connections alive on every
 // client transport (secure and insecure).
 var defaultKeepaliveParams = keepalive.ClientParameters{
@@ -150,44 +166,23 @@ func ConnectWithContext(ctx context.Context) (*grpc.ClientConn, error) {
 func buildConnByDiscWithContext(ctx context.Context) (*grpc.ClientConn, error) {
 	etcdResolverBuilder := discover.NewEtcdResolverBuilder()
 	resolver.Register(etcdResolverBuilder)
-	const grpcServiceConfig = `{"loadBalancingPolicy":"round_robin"}`
+	dialOpts := []grpc.DialOption{
+		grpc.WithStatsHandler(&StatsHandler{}),
+	}
 	secure := os.Getenv("GRPC_HELLO_SECURE")
 	if secure == "Y" {
 		log.Infof("Connect With TLS through discovery")
-		cert, err := tls.LoadX509KeyPair(certChain, certKey)
+		creds, err := buildClientTLSCredentials()
 		if err != nil {
-			return nil, fmt.Errorf("failed to load key pair: %w", err)
+			return nil, err
 		}
-		pool, err := GetCertPool(rootCert)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load root cert: %w", err)
-		}
-		c := &tls.Config{
-			ServerName:   serverName,
-			Certificates: []tls.Certificate{cert},
-			RootCAs:      pool,
-		}
-		tlsOpts := []grpc.DialOption{
-			grpc.WithStatsHandler(&StatsHandler{}),
-			grpc.WithTransportCredentials(credentials.NewTLS(c)),
-			grpc.WithDefaultServiceConfig(grpcServiceConfig),
-		}
-		if opt := authDialOption(); opt != nil {
-			tlsOpts = append(tlsOpts, opt)
-		}
-		return grpc.DialContext(ctx, "etcd:///", tlsOpts...)
+		dialOpts = append(dialOpts, grpc.WithTransportCredentials(creds))
 	} else {
 		log.Infof("Connect With InSecure through discovery")
-		insecOpts := []grpc.DialOption{
-			grpc.WithStatsHandler(&StatsHandler{}),
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithDefaultServiceConfig(grpcServiceConfig),
-		}
-		if opt := authDialOption(); opt != nil {
-			insecOpts = append(insecOpts, opt)
-		}
-		return grpc.DialContext(ctx, "etcd:///", insecOpts...)
+		dialOpts = append(dialOpts, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	}
+	dialOpts = append(dialOpts, buildCommonDialOptions(defaultDiscoveryServiceConfig)...)
+	return grpc.DialContext(ctx, "etcd:///", dialOpts...)
 }
 
 func buildConnWithContext(ctx context.Context, address string) (*grpc.ClientConn, error) {
@@ -201,18 +196,12 @@ func buildConnWithContext(ctx context.Context, address string) (*grpc.ClientConn
 	}
 }
 
-func transportInsecureWithContext(ctx context.Context, address string) (*grpc.ClientConn, error) {
-	retryConfig := grpc.WithDefaultServiceConfig(defaultRetryServiceConfig)
-	// rate limiting (+ OpenTelemetry unary client interceptor when
-	// GRPC_HELLO_OTEL=Y, threaded through clientInterceptorChain).
-	count := 10
-	rateLimitConfig := grpc.WithChainUnaryInterceptor(clientInterceptorChain(count)...)
-	keepaliveConfig := grpc.WithKeepaliveParams(defaultKeepaliveParams)
+func buildCommonDialOptions(serviceConfig string) []grpc.DialOption {
+	const rateBudget = 10
 	dialOpts := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		keepaliveConfig,
-		retryConfig,
-		rateLimitConfig,
+		grpc.WithKeepaliveParams(defaultKeepaliveParams),
+		grpc.WithDefaultServiceConfig(serviceConfig),
+		grpc.WithChainUnaryInterceptor(clientInterceptorChain(rateBudget)...),
 		defaultCompressionCallOption,
 	}
 	// OpenTelemetry stats handler: traces both unary and stream RPCs in
@@ -224,6 +213,31 @@ func transportInsecureWithContext(ctx context.Context, address string) (*grpc.Cl
 	if opt := authDialOption(); opt != nil {
 		dialOpts = append(dialOpts, opt)
 	}
+	return dialOpts
+}
+
+func buildClientTLSCredentials() (credentials.TransportCredentials, error) {
+	cert, err := tls.LoadX509KeyPair(certChain, certKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load key pair: %w", err)
+	}
+	pool, err := GetCertPool(rootCert)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load root cert: %w", err)
+	}
+	return credentials.NewTLS(&tls.Config{
+		ServerName:   serverName,
+		Certificates: []tls.Certificate{cert},
+		RootCAs:      pool,
+		MinVersion:   tls.VersionTLS12,
+	}), nil
+}
+
+func transportInsecureWithContext(ctx context.Context, address string) (*grpc.ClientConn, error) {
+	dialOpts := []grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	}
+	dialOpts = append(dialOpts, buildCommonDialOptions(defaultRetryServiceConfig)...)
 	return grpc.DialContext(ctx, address, dialOpts...)
 }
 
@@ -235,32 +249,19 @@ func transportInsecureWithContext(ctx context.Context, address string) (*grpc.Cl
 func clientInterceptorChain(rateBudget int) []grpc.UnaryClientInterceptor {
 	chain := []grpc.UnaryClientInterceptor{common.UnaryClientInterceptor(common.NewLimiter(rateBudget))}
 	// OTel is wired via grpc.WithStatsHandler at the call site, not as a
-	// unary interceptor in this chain — see transportInsecure etc.
+	// unary interceptor in this chain — see buildCommonDialOptions.
 	return chain
 }
 
 func transportCredentialsWithContext(ctx context.Context, address string) (*grpc.ClientConn, error) {
-	cert, err := tls.LoadX509KeyPair(certChain, certKey)
+	creds, err := buildClientTLSCredentials()
 	if err != nil {
-		return nil, fmt.Errorf("failed to load key pair: %w", err)
-	}
-	pool, err := GetCertPool(rootCert)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load root cert: %w", err)
+		return nil, err
 	}
 	dialOpts := []grpc.DialOption{
-		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-			ServerName:   serverName,
-			Certificates: []tls.Certificate{cert},
-			RootCAs:      pool,
-		})),
-		grpc.WithKeepaliveParams(defaultKeepaliveParams),
-		grpc.WithDefaultServiceConfig(defaultRetryServiceConfig),
-		defaultCompressionCallOption,
+		grpc.WithTransportCredentials(creds),
 	}
-	if opt := authDialOption(); opt != nil {
-		dialOpts = append(dialOpts, opt)
-	}
+	dialOpts = append(dialOpts, buildCommonDialOptions(defaultRetryServiceConfig)...)
 	return grpc.DialContext(ctx, address, dialOpts...)
 }
 

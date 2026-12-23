@@ -7,6 +7,7 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 
 use Grpc\ChannelCredentials;
 use Common\Utils\Otel;
+use Common\Utils\VersionUtils;
 use Hello\LandingServiceClient;
 use Hello\TalkRequest;
 use Hello\TalkResponse;
@@ -20,6 +21,7 @@ require dirname(__FILE__) . '/vendor/autoload.php';
 require dirname(__FILE__) . '/conn/Connection.php';
 require dirname(__FILE__) . '/conn/EtcdDiscovery.php';
 require dirname(__FILE__) . '/common/utils/Otel.php';
+require dirname(__FILE__) . '/common/utils/VersionUtils.php';
 
 // Constants for configuration
 const MAX_RETRIES = 3;
@@ -112,6 +114,7 @@ $log->info(sprintf("Starting PHP gRPC client [version: %s]", getVersion()));
 $log->info(sprintf("Connecting to: %s", $hostWithPort));
 
 // Configure channel with TLS if needed
+$useTls = false;
 if ($conn->isSecure) {
     $log->info("Using TLS connection");
     // Check if certificate files exist
@@ -135,6 +138,7 @@ if ($conn->isSecure) {
                 $clientKey,
                 $clientCert
             );
+            $useTls = true;
             $log->info("TLS credentials created successfully");
         } catch (Exception $e) {
             $log->error("Error setting up TLS: " . $e->getMessage());
@@ -153,7 +157,7 @@ if ($conn->isSecure) {
 }
 
 // Create the gRPC client with optimized channel options
-$client = new LandingServiceClient($hostWithPort, [
+$channelOptions = [
     'credentials' => $credentials,
     'grpc.keepalive_time_ms' => 30000,              // Send keepalive ping every 30 seconds
     'grpc.keepalive_timeout_ms' => 10000,           // Keepalive ping timeout after 10 seconds
@@ -179,7 +183,12 @@ $client = new LandingServiceClient($hostWithPort, [
             ],
         ]],
     ]),
-]);
+];
+if ($useTls) {
+    $channelOptions['grpc.ssl_target_name_override'] = 'hello.grpc.io';
+    $channelOptions['grpc.default_authority'] = 'hello.grpc.io';
+}
+$client = new LandingServiceClient($hostWithPort, $channelOptions);
 
 // Create a request ID for distributed tracing
 $requestId = sprintf('%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
@@ -201,6 +210,7 @@ $meta = isset($argv[2]) ? $argv[2] : "PHP";
 $iterations = isset($argv[3]) ? (int)$argv[3] : 1;
 
 // Execute all four RPC types sequentially
+$fatalError = false;
 try {
     for ($i = 1; $i <= $iterations; $i++) {
         if (checkShutdown()) {
@@ -247,6 +257,7 @@ try {
         }
     }
 } catch (Exception $e) {
+    $fatalError = true;
     $metrics['failed_calls']++;
     $log->error("Fatal error executing RPC calls: " . $e->getMessage() . "\n" . $e->getTraceAsString());
 } finally {
@@ -262,11 +273,15 @@ try {
     ));
 }
 
+if (!$shutdown && ($fatalError || ($metrics['failed_calls'] > 0 && $metrics['successful_calls'] === 0))) {
+    exit(1);
+}
+
 /**
  * Get the client version
  */
 function getVersion(): string {
-    return "1.0.0"; // Placeholder - implement actual version retrieval if available
+    return VersionUtils::getVersion();
 }
 
 /**

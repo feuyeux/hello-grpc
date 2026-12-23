@@ -39,6 +39,5 @@ WORKDIR /app
 COPY --from=build-base --chown=app:app /app/hello-grpc/hello-grpc-rust/target/release/proto-client /app/client
 COPY --from=build-base --chown=app:app /app/hello-grpc/hello-grpc-rust/config/log4rs.yml /app/config/log4rs.yml
 COPY --chown=app:app docker/tls/client_certs /var/hello_grpc/client_certs/
-COPY --chown=app:app docker/tls/server_certs /var/hello_grpc/server_certs/
 USER app
 ENTRYPOINT ["/app/client"]

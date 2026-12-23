@@ -347,6 +347,8 @@ public class ProtoServer {
       }
     }
 
+    OtelSupport.shutdown();
+
     log.info("Server shutdown complete");
   }
 

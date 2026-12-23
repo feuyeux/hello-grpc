@@ -62,57 +62,49 @@ parse_arguments "$@"
 
 log_build "Building Java gRPC project..."
 
-# Add Maven to PATH if not already there
-if [ -d "/mnt/d/zoo/apache-maven-3.9.7/bin" ]; then
-    export PATH="/mnt/d/zoo/apache-maven-3.9.7/bin:$PATH"
-fi
-
-# Set JAVA_HOME based on OS
-case "$(uname -s)" in
-Darwin)
-    if [ -d "/Library/Java/JavaVirtualMachines/openjdk-21.jdk/Contents/Home" ]; then
-        export JAVA_HOME="/Library/Java/JavaVirtualMachines/openjdk-21.jdk/Contents/Home"
-    elif JAVA_HOME_PATH="$(/usr/libexec/java_home 2>/dev/null)" && [ -n "$JAVA_HOME_PATH" ]; then
+# Set JAVA_HOME based on OS only if not already configured
+if [ -z "$JAVA_HOME" ]; then
+    case "$(uname -s)" in
+    Darwin)
+        if [ -d "/Library/Java/JavaVirtualMachines/openjdk-21.jdk/Contents/Home" ]; then
+            export JAVA_HOME="/Library/Java/JavaVirtualMachines/openjdk-21.jdk/Contents/Home"
+        elif JAVA_HOME_PATH="$(/usr/libexec/java_home 2>/dev/null)" && [ -n "$JAVA_HOME_PATH" ]; then
             export JAVA_HOME="$JAVA_HOME_PATH"
-    else
-        echo "JAVA_HOME not found. Please install Java or set JAVA_HOME manually."
+        else
+            echo "JAVA_HOME not found. Please install Java or set JAVA_HOME manually."
+            exit 1
+        fi
+        ;;
+    Linux)
+        if [ -d "/usr/lib/jvm/java-21-openjdk-amd64" ]; then
+            export JAVA_HOME="/usr/lib/jvm/java-21-openjdk-amd64"
+        elif [ -d "/usr/lib/jvm/java-21-openjdk" ]; then
+            export JAVA_HOME="/usr/lib/jvm/java-21-openjdk"
+        elif [ -d "/usr/lib/jvm/default-java" ]; then
+            export JAVA_HOME="/usr/lib/jvm/default-java"
+        elif [ -d "/usr/lib/jvm/java-11-openjdk-amd64" ]; then
+            export JAVA_HOME="/usr/lib/jvm/java-11-openjdk-amd64"
+        else
+            echo "JAVA_HOME not found. Please install Java or set JAVA_HOME manually."
+            exit 1
+        fi
+        ;;
+    MSYS_NT* | MINGW64_NT*)
+        if command -v java &> /dev/null; then
+            JAVA_BIN="$(command -v java)"
+            export JAVA_HOME="$(cd "$(dirname "$JAVA_BIN")/.." && pwd)"
+        else
+            echo "JAVA_HOME not found. Please install Java or set JAVA_HOME manually."
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Unsupported OS: $(uname -s)"
+        echo "Please set JAVA_HOME manually before running this script."
         exit 1
-    fi
-    ;;
-Linux)
-    if [ -d "/usr/lib/jvm/java-21-openjdk-amd64" ]; then
-        export JAVA_HOME="/usr/lib/jvm/java-21-openjdk-amd64"
-    elif [ -d "/usr/lib/jvm/java-21-openjdk" ]; then
-        export JAVA_HOME="/usr/lib/jvm/java-21-openjdk"
-    elif [ -d "/usr/lib/jvm/default-java" ]; then
-        export JAVA_HOME="/usr/lib/jvm/default-java"
-    elif [ -d "/usr/lib/jvm/java-11-openjdk-amd64" ]; then
-        export JAVA_HOME="/usr/lib/jvm/java-11-openjdk-amd64"
-    else
-        echo "JAVA_HOME not found. Please install Java or set JAVA_HOME manually."
-        exit 1
-    fi
-    ;;
-MSYS_NT* | MINGW64_NT*)
-    if [ -d "D:/zoo/jdk-25.0.2" ]; then
-        export JAVA_HOME="D:/zoo/jdk-25.0.2"
-    elif [ -d "D:/zoo/jdk-25" ]; then
-        export JAVA_HOME="D:/zoo/jdk-25"
-    elif [ -d "C:/Program Files/Eclipse Adoptium/jdk-25.0.3.9-hotspot" ]; then
-        export JAVA_HOME="C:/Program Files/Eclipse Adoptium/jdk-25.0.3.9-hotspot"
-    elif [ -d "D:/zoo/jdk-24.0.1" ]; then
-        export JAVA_HOME="D:/zoo/jdk-24.0.1"
-    else
-        echo "JAVA_HOME not found. Please install Java or set JAVA_HOME manually."
-        exit 1
-    fi
-    ;;
-*)
-    echo "Unsupported OS: $(uname -s)"
-    echo "Please set JAVA_HOME manually before running this script."
-    exit 1
-    ;;
-esac
+        ;;
+    esac
+fi
 
 # Verify JAVA_HOME exists
 if [ -n "$JAVA_HOME" ] && [ ! -d "$JAVA_HOME" ]; then
@@ -120,12 +112,9 @@ if [ -n "$JAVA_HOME" ] && [ ! -d "$JAVA_HOME" ]; then
     exit 1
 fi
 
-# Check for Maven (after PATH is set)
+# Check for Maven
 if ! command -v mvn &> /dev/null; then
-    # Try to find Maven in common locations
-    if [ -f "/mnt/d/zoo/apache-maven-3.9.7/bin/mvn" ]; then
-        export PATH="/mnt/d/zoo/apache-maven-3.9.7/bin:$PATH"
-    elif [ -f "/usr/share/maven/bin/mvn" ]; then
+    if [ -f "/usr/share/maven/bin/mvn" ]; then
         export PATH="/usr/share/maven/bin:$PATH"
     else
         log_error "Maven is not installed. Please install Maven before continuing."

@@ -10,6 +10,33 @@ updates:
     directory: "/hello-grpc-python/"
     schedule:
       interval: "weekly"
+    groups:
+      opentelemetry:
+        patterns:
+          - "opentelemetry-*"
+      grpcio:
+        patterns:
+          - "grpcio*"
+  # Enable version updates for npm in TypeScript project
+  - package-ecosystem: "npm"
+    directory: "/hello-grpc-ts/"
+    schedule:
+      interval: "weekly"
+  # Enable version updates for NuGet in C# project
+  - package-ecosystem: "nuget"
+    directory: "/hello-grpc-csharp/"
+    schedule:
+      interval: "weekly"
+  # Enable version updates for Pub in Dart project
+  - package-ecosystem: "pub"
+    directory: "/hello-grpc-dart/"
+    schedule:
+      interval: "weekly"
+  # Enable version updates for GitHub Actions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
   # Enable version updates for Go modules
   - package-ecosystem: "gomod"
     directory: "/hello-grpc-go/"
@@ -42,53 +69,79 @@ updates:
       interval: "weekly"
   # Enable version updates for Dart in Flutter projects
   - package-ecosystem: "pub"
-    directory: "/hello-grpc-flutter/"
+    directory: "/hello-grpc-app/hello-grpc-flutter/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
     reviewers:
-      - "maintainer"
+      - "feuyeux"
     assignees:
-      - "maintainer"
+      - "feuyeux"
     commit-message:
       prefix: "flutter"
       include: "scope"
   # Enable version updates for npm in Tauri frontend
   - package-ecosystem: "npm"
-    directory: "/hello-grpc-tauri/"
+    directory: "/hello-grpc-app/hello-grpc-tauri/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
     reviewers:
-      - "maintainer"
+      - "feuyeux"
     assignees:
-      - "maintainer"
+      - "feuyeux"
     commit-message:
       prefix: "tauri-frontend"
       include: "scope"
   # Enable version updates for Cargo in Tauri backend
   - package-ecosystem: "cargo"
-    directory: "/hello-grpc-tauri/src-tauri/"
+    directory: "/hello-grpc-app/hello-grpc-tauri/src-tauri/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
     reviewers:
-      - "maintainer"
+      - "feuyeux"
     assignees:
-      - "maintainer"
+      - "feuyeux"
     commit-message:
       prefix: "tauri-backend"
       include: "scope"
-  # Enable version updates for Go modules in hello-grpc-gateway
-  - package-ecosystem: "gomod"
-    directory: "/hello-grpc-gateway/"
+  # Enable version updates for Cargo in Dioxus desktop app
+  - package-ecosystem: "cargo"
+    directory: "/hello-grpc-app/hello-grpc-dioxus/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
     reviewers:
-      - "maintainer"
+      - "feuyeux"
     assignees:
-      - "maintainer"
+      - "feuyeux"
+    commit-message:
+      prefix: "dioxus"
+      include: "scope"
+  # Enable version updates for npm/Bun in Electrobun desktop app
+  - package-ecosystem: "npm"
+    directory: "/hello-grpc-app/hello-grpc-electrobun/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    reviewers:
+      - "feuyeux"
+    assignees:
+      - "feuyeux"
+    commit-message:
+      prefix: "electrobun"
+      include: "scope"
+  # Enable version updates for Go modules in hello-grpc-gateway
+  - package-ecosystem: "gomod"
+    directory: "/hello-grpc-app/hello-grpc-gateway/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    reviewers:
+      - "feuyeux"
+    assignees:
+      - "feuyeux"
     commit-message:
       prefix: "gateway"
       include: "scope"

@@ -24,11 +24,6 @@ function getCertBasePath() {
   }
 }
 
-// Get certificate path
-const certPath = getCertBasePath();
-const rootCert = path.join(certPath, "myssl_root.cer");
-const serverName = process.env.TLS_SERVER_NAME || "hello.grpc.io";
-
 // Ensure log directory exists
 try {
   fs.mkdirSync('log', { recursive: true });
@@ -128,6 +123,10 @@ async function getClient() {
         try {
             logger.info("Connect With TLS to %s", address);
 
+            const certPath = getCertBasePath();
+            const rootCert = path.join(certPath, "myssl_root.cer");
+            const serverName = process.env.TLS_SERVER_NAME || "hello.grpc.io";
+
             // Check if root certificate file exists
             if (!fs.existsSync(rootCert)) {
                 logger.error("Root certificate file not found: %s", rootCert);
@@ -149,7 +148,15 @@ async function getClient() {
             const hasClientCert = fs.existsSync(clientCertPath);
 
             let credentials;
-            if (requireClientCert && hasClientKey && hasClientCert) {
+            if (requireClientCert) {
+                if (!hasClientKey || !hasClientCert) {
+                    const missing = [
+                        !hasClientCert ? clientCertPath : null,
+                        !hasClientKey ? clientKeyPath : null
+                    ].filter(Boolean).join(", ");
+                    logger.error("mTLS requested (GRPC_HELLO_REQUIRE_CLIENT_CERT=Y) but client certificate material missing: %s", missing);
+                    throw new Error(`Client certificate material not found for mTLS: ${missing}`);
+                }
                 logger.info("Using mTLS (client certificate supplied)");
                 credentials = grpc.credentials.createSsl(
                     rootCertContent,
@@ -164,13 +171,12 @@ async function getClient() {
                     null   // No client certificate
                 );
             }
-            
+
             // Configure channel options
             const options = {
                 "grpc.ssl_target_name_override": serverName,
                 "grpc.default_authority": serverName,
                 "grpc.enable_http_proxy": 0,
-                "grpc.ssl_check_call_host": 0,
                 ...RESILIENCE_OPTIONS
             };
             

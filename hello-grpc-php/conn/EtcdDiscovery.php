@@ -82,21 +82,24 @@ class EtcdDiscovery
             'value' => self::b64($address),
             'lease' => $leaseId,
         ]);
-        // Start keepalive (non-blocking fork)
-        $pid = pcntl_fork();
-        if ($pid === 0) {
-            // Child process: keepalive loop
-            while (true) {
-                sleep(self::DEFAULT_TTL - 1);
-                try {
-                    self::post('/v3/lease/keepalive', ['ID' => $leaseId]);
-                } catch (Exception $e) {
-                    // ignore
+        // Start keepalive (non-blocking fork when pcntl is available)
+        $pid = -1;
+        if (function_exists('pcntl_fork')) {
+            $pid = pcntl_fork();
+            if ($pid === 0) {
+                // Child process: keepalive loop
+                while (true) {
+                    sleep(self::DEFAULT_TTL - 1);
+                    try {
+                        self::post('/v3/lease/keepalive', ['ID' => $leaseId]);
+                    } catch (Exception $e) {
+                        // ignore
+                    }
                 }
             }
         }
         return function () use ($pid) {
-            if ($pid > 0) {
+            if ($pid > 0 && function_exists('posix_kill')) {
                 posix_kill($pid, SIGTERM);
             }
         };

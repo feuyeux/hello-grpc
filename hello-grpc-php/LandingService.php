@@ -36,6 +36,7 @@ require_once __DIR__ . '/common/msg/Hello/TalkResult.php';
 require_once __DIR__ . '/common/svc/Hello/LandingServiceInterface.php';
 require_once __DIR__ . '/common/svc/Hello/LandingServiceStub.php';
 require_once __DIR__ . '/common/utils/Otel.php';
+require_once __DIR__ . '/common/utils/ErrorMapper.php';
 
 /**
  * Translation responses for different greetings
@@ -75,24 +76,34 @@ $tracingHeaders = [
     'x-ot-span-context'
 ];
 
-// Create logger
-$log = new Logger('HelloTest');
+// Create default logger only when not already initialized by caller
+if (!isset($GLOBALS['log'])) {
+    $log = new Logger('HelloTest');
 
-// Create console handler with a specific format - 将日志级别设为DEBUG确保所有日志都能显示
-$consoleHandler = new StreamHandler('php://stdout', Logger::DEBUG);
-// 使用简单格式确保日志正确显示
-$consoleFormat = new LineFormatter("[%datetime%] %message%\n");
-$consoleHandler->setFormatter($consoleFormat);
-$log->pushHandler($consoleHandler);
+    // Create console handler with a specific format - 将日志级别设为DEBUG确保所有日志都能显示
+    $consoleHandler = new StreamHandler('php://stdout', Logger::DEBUG);
+    // 使用简单格式确保日志正确显示
+    $consoleFormat = new LineFormatter("[%datetime%] %message%\n");
+    $consoleHandler->setFormatter($consoleFormat);
+    $log->pushHandler($consoleHandler);
 
-// Create file handler
-$fileHandler = new RotatingFileHandler(__DIR__ . '/log/hello-grpc.log', 5, Logger::DEBUG);
-$fileFormat = new LineFormatter("[%datetime%] %channel%.%level_name%: %message%\n");
-$fileHandler->setFormatter($fileFormat);
-$log->pushHandler($fileHandler);
+    // Ensure log directory exists
+    $logDir = __DIR__ . '/log';
+    if (!is_dir($logDir)) {
+        mkdir($logDir, 0777, true);
+    }
 
-// 添加启动时的测试日志，验证日志系统工作正常
-$log->info("======= PHP gRPC服务端启动，日志系统初始化完成 =======");
+    // Create file handler
+    $fileHandler = new RotatingFileHandler($logDir . '/hello-grpc.log', 5, Logger::DEBUG);
+    $fileFormat = new LineFormatter("[%datetime%] %channel%.%level_name%: %message%\n");
+    $fileHandler->setFormatter($fileFormat);
+    $log->pushHandler($fileHandler);
+
+    $GLOBALS['log'] = $log;
+
+    // 添加启动时的测试日志，验证日志系统工作正常
+    $log->info("======= PHP gRPC服务端启动，日志系统初始化完成 =======");
+}
 
 /**
  * LandingService implementation with performance tracking and resiliency
@@ -261,7 +272,7 @@ class LandingService extends LandingServiceStub
     }
 
     /**
-     * Convert extracted metadata to the flat string map expected by PHP gRPC clients.
+     * Convert extracted metadata to the array<string, string[]> map expected by PHP gRPC clients.
      */
     private function toGrpcMetadata(array $metadata): array
     {
@@ -269,9 +280,9 @@ class LandingService extends LandingServiceStub
         foreach ($metadata as $key => $value) {
             if (is_array($value)) {
                 $first = $value[0] ?? '';
-                $grpcMetadata[$key] = (string)$first;
+                $grpcMetadata[$key] = [(string)$first];
             } else {
-                $grpcMetadata[$key] = (string)$value;
+                $grpcMetadata[$key] = [(string)$value];
             }
         }
         return $grpcMetadata;
@@ -357,6 +368,42 @@ class LandingService extends LandingServiceStub
         }
     }
     
+    private const GREETINGS = [
+        'Hello',
+        'Bonjour',
+        'Hola',
+        'こんにちは',
+        'Ciao',
+        '안녕하세요',
+    ];
+
+    private const TRANSLATIONS = [
+        '你好' => '非常感谢',
+        'Hello' => 'Thank you very much',
+        'Bonjour' => 'Merci beaucoup',
+        'Hola' => 'Muchas Gracias',
+        'こんにちは' => 'どうも ありがとう ございます',
+        'Ciao' => 'Mille Grazie',
+        '안녕하세요' => '대단히 감사합니다',
+    ];
+
+    /**
+     * Build a contract-aligned result entry for a validated greeting index.
+     */
+    private function buildResultData(string $idx): array
+    {
+        $greeting = self::GREETINGS[(int)$idx];
+        $answer = self::TRANSLATIONS[$greeting] ?? '';
+        return [
+            'result_id' => (int)(microtime(true) * 1000),
+            'id' => Uuid::uuid4()->toString(),
+            'idx' => (string)$idx,
+            'type' => ResultType::OK,
+            'data' => "{$greeting},{$answer}",
+            'meta' => 'PHP',
+        ];
+    }
+
     /**
      * Create a standardized response object
      * 
@@ -372,15 +419,15 @@ class LandingService extends LandingServiceStub
         $talkResults = [];
         foreach ($results as $index => $data) {
             $result = new TalkResult();
-            $result->setId($index);
+            $result->setId((int)($data['result_id'] ?? (int)(microtime(true) * 1000)));
             $result->setType($data['type'] ?? ResultType::OK);
             
             // Set key-value map
             $kvMap = [
-                'id' => (string)($data['id'] ?? $index),
+                'id' => (string)($data['id'] ?? Uuid::uuid4()->toString()),
                 'idx' => (string)($data['idx'] ?? $index),
                 'data' => (string)($data['data'] ?? ''),
-                'meta' => (string)($data['meta'] ?? '')
+                'meta' => (string)($data['meta'] ?? 'PHP')
             ];
             $result->setKv($kvMap);
             
@@ -401,38 +448,19 @@ class LandingService extends LandingServiceStub
     private function processLocally(TalkRequest $request, array $metadata = []): TalkResponse
     {
         $results = [];
-        $status = 0;
+        $status = 200;
         
         // Parse data parameter (might be comma-separated indices)
         $dataParam = $request->getData();
         $indices = explode(',', $dataParam);
         
-        // Standard greetings to choose from
-        $greetings = [
-            'Hello',
-            'Bonjour',
-            'Hola',
-            'こんにちは',
-            'Ciao',
-            '안녕하세요'
-        ];
-        
-        foreach ($indices as $idx => $index) {
-            if (!$this->isValidData((string)$index, count($greetings))) {
+        foreach ($indices as $index) {
+            if (!$this->isValidData((string)$index, count(self::GREETINGS))) {
                 throw new \InvalidArgumentException(
-                    'data must be an integer between 0 and ' . (count($greetings) - 1)
+                    'data must be an integer between 0 and ' . (count(self::GREETINGS) - 1)
                 );
             }
-            $greetingIndex = (int)$index;
-            
-            // Generate result data
-            $results[] = [
-                'id' => $idx,
-                'idx' => $index,
-                'type' => ResultType::OK,
-                'data' => $greetings[$greetingIndex],
-                'meta' => 'PHP'
-            ];
+            $results[] = $this->buildResultData((string)$index);
         }
         
         return $this->createResponse($status, $results);
@@ -450,8 +478,11 @@ class LandingService extends LandingServiceStub
         if ($this->isValidData($data, $size)) {
             return false;
         }
+        $invalidArgCode = defined('Grpc\\STATUS_INVALID_ARGUMENT')
+            ? \Grpc\STATUS_INVALID_ARGUMENT
+            : \Common\Utils\ErrorMapper::STATUS_INVALID_ARGUMENT;
         $context->setStatus(\Grpc\Status::status(
-            \Grpc\STATUS_INVALID_ARGUMENT,
+            $invalidArgCode,
             'data must be an integer between 0 and ' . ($size - 1)
         ));
         return true;
@@ -466,7 +497,7 @@ class LandingService extends LandingServiceStub
             $this->logRequest('Talk', $context, $request);
             $metadata = $this->extractMetadata($context);
 
-            // If proxy mode is enabled, try to call backend first
+            // If proxy mode is enabled, forward to backend and propagate backend status on error
             if ($this->isProxyMode) {
                 try {
                     // Convert our internal metadata format to gRPC format
@@ -483,14 +514,20 @@ class LandingService extends LandingServiceStub
                         $this->metrics['proxy_success']++;
                         $this->logSuccess('Talk', $response);
                         return $response;
-                    } else {
-                        throw new \Exception("Backend returned error code: " . $status->code);
                     }
-                } catch (\Exception $e) {
-                    $this->logError('Talk', $e->getMessage(), true);
 
-                    // Fall back to local processing
-                    $this->metrics['local_fallback']++;
+                    $errorCode = $status->code ?: \Common\Utils\ErrorMapper::STATUS_INTERNAL;
+                    $errorDetails = $status->details ?? "Backend returned error code: {$errorCode}";
+                    $this->logError('Talk', $errorDetails, true);
+                    $context->setStatus(\Grpc\Status::status($errorCode, $errorDetails));
+                    return null;
+                } catch (\Throwable $e) {
+                    $this->logError('Talk', $e->getMessage(), true);
+                    $context->setStatus(\Grpc\Status::status(
+                        \Common\Utils\ErrorMapper::STATUS_UNAVAILABLE,
+                        $e->getMessage()
+                    ));
+                    return null;
                 }
             }
 
@@ -522,7 +559,7 @@ class LandingService extends LandingServiceStub
             $this->logRequest('TalkOneAnswerMore', $context, $request);
             $metadata = $this->extractMetadata($context);
 
-            // If proxy mode, try to handle through backend
+            // If proxy mode, forward to backend and propagate backend status on error
             if ($this->isProxyMode) {
                 try {
                     // Convert metadata to gRPC format
@@ -533,24 +570,33 @@ class LandingService extends LandingServiceStub
                     $responseStream = $call->responses();
 
                     // Proxy each response from backend
-                    $responseCount = 0;
                     foreach ($responseStream as $response) {
-                        // PHP gRPC doesn't support cancellation check
-
                         if ($response instanceof TalkResponse) {
-                            $responseCount++;
                             $writer->write($response);
                         }
+                    }
+
+                    $status = $call->getStatus();
+                    if ($status !== null && $status->code !== 0) {
+                        $errorDetails = $status->details ?? "Backend returned error code: {$status->code}";
+                        $this->logError('TalkOneAnswerMore', $errorDetails, true);
+                        $context->setStatus(\Grpc\Status::status($status->code, $errorDetails));
+                        $writer->finish();
+                        return;
                     }
 
                     $this->metrics['proxy_success']++;
                     $this->logSuccess('TalkOneAnswerMore');
                     $writer->finish();
                     return;
-                } catch (\Exception $e) {
+                } catch (\Throwable $e) {
                     $this->logError('TalkOneAnswerMore', $e->getMessage(), true);
-                    // Fall back to local processing
-                    $this->metrics['local_fallback']++;
+                    $context->setStatus(\Grpc\Status::status(
+                        \Common\Utils\ErrorMapper::STATUS_UNAVAILABLE,
+                        $e->getMessage()
+                    ));
+                    $writer->finish();
+                    return;
                 }
             }
 
@@ -568,19 +614,8 @@ class LandingService extends LandingServiceStub
                 }
 
                 // For each index, create a separate response
-                foreach ($indices as $idx => $index) {
-                    // PHP gRPC doesn't support cancellation check
-
-                    // Create individual response
-                    $results = [[
-                        'id' => $idx,
-                        'idx' => $index,
-                        'type' => ResultType::OK,
-                        'data' => 'Stream message ' . ($idx + 1),
-                        'meta' => 'PHP'
-                    ]];
-
-                    $response = $this->createResponse(0, $results);
+                foreach ($indices as $index) {
+                    $response = $this->createResponse(200, [$this->buildResultData((string)$index)]);
                     $writer->write($response);
 
                     // Small delay between responses to simulate processing time
@@ -591,7 +626,6 @@ class LandingService extends LandingServiceStub
                 $writer->finish();
 
                 $this->logSuccess('TalkOneAnswerMore');
-                $this->metrics['success_count']++;
             } catch (\Exception $e) {
                 $this->logError('TalkOneAnswerMore', $e->getMessage());
                 throw $e;
@@ -615,10 +649,8 @@ class LandingService extends LandingServiceStub
             $this->logRequest('TalkMoreAnswerOne', $context);
             $metadata = $this->extractMetadata($context);
             $allResults = [];
-            $requestCount = 0;
-            $meta = '';
 
-            // If proxy mode, try to handle through backend
+            // If proxy mode, forward to backend and propagate backend status on error
             if ($this->isProxyMode) {
                 try {
                     // Convert metadata
@@ -630,11 +662,6 @@ class LandingService extends LandingServiceStub
                     // Read all requests from the client and forward to backend
                     while ($requestObj = $reader->read()) {
                         if ($requestObj instanceof TalkRequest) {
-                            $requestCount++;
-                            // Store the meta from the last request received
-                            $meta = $requestObj->getMeta();
-
-                            // Forward to backend
                             $backendCall->write($requestObj);
                         }
                     }
@@ -646,45 +673,37 @@ class LandingService extends LandingServiceStub
                         $this->metrics['proxy_success']++;
                         $this->logSuccess('TalkMoreAnswerOne', $response);
                         return $response;
-                    } else {
-                        throw new \Exception("Backend returned error code: " . $status->code);
                     }
-                } catch (\Exception $e) {
+
+                    $errorCode = $status->code ?: \Common\Utils\ErrorMapper::STATUS_INTERNAL;
+                    $errorDetails = $status->details ?? "Backend returned error code: {$errorCode}";
+                    $this->logError('TalkMoreAnswerOne', $errorDetails, true);
+                    $context->setStatus(\Grpc\Status::status($errorCode, $errorDetails));
+                    return null;
+                } catch (\Throwable $e) {
                     $this->logError('TalkMoreAnswerOne', $e->getMessage(), true);
-                    // Fall back to local processing - but we need to read all requests first
-                    while ($reader->read()) {
-                        $requestCount++;
-                    }
-                    $this->metrics['local_fallback']++;
+                    $context->setStatus(\Grpc\Status::status(
+                        \Common\Utils\ErrorMapper::STATUS_UNAVAILABLE,
+                        $e->getMessage()
+                    ));
+                    return null;
                 }
-            } else {
-                // Read all requests and accumulate results
-                while ($requestObj = $reader->read()) {
-                    if ($requestObj instanceof TalkRequest) {
-                        $requestCount++;
+            }
 
-                        // Use meta from the last request
-                        $meta = $requestObj->getMeta();
-
-                        // Process each request
-                        $data = $requestObj->getData();
-                        if ($this->rejectInvalidData($context, $data)) {
-                            return null;
-                        }
-                        $allResults[] = [
-                            'id' => $requestCount,
-                            'idx' => $data,
-                            'type' => ResultType::OK,
-                            'data' => 'Response from request ' . $requestCount,
-                            'meta' => 'PHP'
-                        ];
+            // Read all requests and accumulate results
+            while ($requestObj = $reader->read()) {
+                if ($requestObj instanceof TalkRequest) {
+                    $data = $requestObj->getData();
+                    if ($this->rejectInvalidData($context, $data)) {
+                        return null;
                     }
+                    $allResults[] = $this->buildResultData($data);
                 }
             }
 
             // Process locally - create one response with all results
             try {
-                $response = $this->createResponse(0, $allResults);
+                $response = $this->createResponse(200, $allResults);
                 $this->logSuccess('TalkMoreAnswerOne', $response);
                 return $response;
             } catch (\Exception $e) {
@@ -706,10 +725,8 @@ class LandingService extends LandingServiceStub
         $this->runWithMiddleware('TalkBidirectional', $context, function () use ($reader, $writer, $context) {
             $this->logRequest('TalkBidirectional', $context);
             $metadata = $this->extractMetadata($context);
-            $requestCount = 0;
-            $responseCount = 0;
 
-            // If proxy mode, try to handle through backend
+            // If proxy mode, forward to backend and propagate backend status on error
             if ($this->isProxyMode) {
                 try {
                     // Convert metadata
@@ -718,91 +735,68 @@ class LandingService extends LandingServiceStub
                     $options = ['timeout' => 20000000]; // 20 seconds
                     $backendCall = $this->backendClient->TalkBidirectional($md, $options);
 
-                    // Use non-blocking processing with cooperative multitasking
+                    // Read from client and forward to backend until client closes its write side
                     while (true) {
-                        // PHP gRPC doesn't support cancellation check
-
-                        // Try to read from client
                         $request = $reader->read();
-                        if ($request !== null) {
-                            $requestCount++;
-                            // Forward to backend
-                            $backendCall->write($request);
-                        } else if ($reader->writesDone()) {
-                            // Client is done writing
+                        if ($request === null) {
                             $backendCall->writesDone();
                             break;
                         }
+                        $backendCall->write($request);
 
-                        // Try to read response from backend
+                        // Forward any available response from backend
                         $response = $backendCall->read();
                         if ($response !== null) {
-                            $responseCount++;
-                            // Forward to client
                             $writer->write($response);
                         }
-
-                        // Small yield to avoid CPU spinning
-                        usleep(50000); // 50ms
                     }
 
-                    // Continue reading responses until end of stream
+                    // Continue reading remaining responses until end of stream
                     while ($response = $backendCall->read()) {
-                        // PHP gRPC doesn't support cancellation check
                         $writer->write($response);
+                    }
+
+                    $status = $backendCall->getStatus();
+                    if ($status !== null && $status->code !== 0) {
+                        $errorDetails = $status->details ?? "Backend returned error code: {$status->code}";
+                        $this->logError('TalkBidirectional', $errorDetails, true);
+                        $context->setStatus(\Grpc\Status::status($status->code, $errorDetails));
+                        $writer->finish();
+                        return;
                     }
 
                     $this->metrics['proxy_success']++;
                     $this->logSuccess('TalkBidirectional');
                     $writer->finish();
                     return;
-                } catch (\Exception $e) {
+                } catch (\Throwable $e) {
                     $this->logError('TalkBidirectional', $e->getMessage(), true);
-                    // Fall back to local processing
-                    $this->metrics['local_fallback']++;
-
-                    // Clear the read buffer to avoid hanging
-                    while ($reader->read() !== null) {
-                        // Just drain the buffer
-                    }
+                    $context->setStatus(\Grpc\Status::status(
+                        \Common\Utils\ErrorMapper::STATUS_UNAVAILABLE,
+                        $e->getMessage()
+                    ));
+                    $writer->finish();
+                    return;
                 }
             }
 
             // Process locally with bidirectional streaming
             try {
-                $requestIndex = 0;
-
-                // Keep processing until client is done or call is cancelled
+                // Keep processing until client is done
                 while (true) {
-                    // Read request
                     $request = $reader->read();
-
                     if ($request === null) {
                         // Client closed the writing stream, we're done
                         break;
                     }
-
-                    // Got a request, process it
-                    $requestIndex++;
-                    $requestCount++;
 
                     if ($request instanceof TalkRequest) {
                         if ($this->rejectInvalidData($context, $request->getData())) {
                             $writer->finish();
                             return;
                         }
-                        // Create and send response
-                        $results = [[
-                            'id' => $requestIndex,
-                            'idx' => $request->getData(),
-                            'type' => ResultType::OK,
-                            'data' => "Bidirectional response $requestIndex",
-                            'meta' => 'PHP'
-                        ]];
-
-                        $response = $this->createResponse(0, $results);
+                        $response = $this->createResponse(200, [$this->buildResultData($request->getData())]);
                         $writer->write($response);
-                        $responseCount++;
                     }
                 }
 
@@ -810,7 +804,6 @@ class LandingService extends LandingServiceStub
                 $writer->finish();
 
                 $this->logSuccess('TalkBidirectional');
-                $this->metrics['success_count']++;
             } catch (\Exception $e) {
                 $this->logError('TalkBidirectional', $e->getMessage());
                 throw $e;

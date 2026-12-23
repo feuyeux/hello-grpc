@@ -33,6 +33,7 @@ public class EtcdNameResolver extends NameResolver implements Watch.Listener {
 
   private final Client etcd;
   private final String serviceDir;
+
   // Guarded by "this": two independent etcd watches (the serviceDir prefix
   // and the cross-language fixed key, registered in initializeAndWatch) can
   // deliver onNext callbacks concurrently on different jetcd watcher
@@ -87,9 +88,8 @@ public class EtcdNameResolver extends NameResolver implements Watch.Listener {
       boolean crossLang = CROSS_LANG_ETCD_KEY.equals(key);
       switch (event.getEventType()) {
         case PUT:
-          String svcAddress = crossLang
-              ? resolveCrossLangValue(event.getKeyValue())
-              : getUriFromDir(key);
+          String svcAddress =
+              crossLang ? resolveCrossLangValue(event.getKeyValue()) : getUriFromDir(key);
           try {
             URI uri = new URI(svcAddress);
             synchronized (this) {
@@ -212,8 +212,7 @@ public class EtcdNameResolver extends NameResolver implements Watch.Listener {
       logger.log(
           Level.WARNING,
           String.format(
-              "Unable to parse server address. dir='%s', svcAddress='%s'",
-              serviceDir, svcAddress),
+              "Unable to parse server address. dir='%s', svcAddress='%s'", serviceDir, svcAddress),
           e);
     }
   }
@@ -240,8 +239,8 @@ public class EtcdNameResolver extends NameResolver implements Watch.Listener {
 
   /**
    * Resolve the address URI from a cross-language fixed-key registration
-   * (Go/Python/Node.js/TypeScript): the value is a plain {@code host:port}
-   * string with no scheme, normalized here to a {@code grpc://host:port} URI.
+   * (Go/Python/Node.js/TypeScript): the value is a plain {@code host:port} string with no scheme,
+   * normalized here to a {@code grpc://host:port} URI.
    */
   private static String resolveCrossLangValue(KeyValue kv) {
     String value = kv.getValue().toString(StandardCharsets.UTF_8);
@@ -249,8 +248,8 @@ public class EtcdNameResolver extends NameResolver implements Watch.Listener {
   }
 
   /**
-   * Extract the address URI embedded in a Java-native registration key, e.g.
-   * {@code hello-grpc/grpc://host:port} -> {@code grpc://host:port}.
+   * Extract the address URI embedded in a Java-native registration key, e.g. {@code
+   * hello-grpc/grpc://host:port} -> {@code grpc://host:port}.
    */
   private static String getUriFromDir(String dir) {
     String tmp = dir.replace("://", "~");

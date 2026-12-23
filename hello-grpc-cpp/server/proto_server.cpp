@@ -4,6 +4,7 @@
 #include <memory>
 #include <regex>
 #include <string>
+#include <thread>
 
 #include "common/otel.h"
 #include "grpcpp/ext/proto_server_reflection_plugin.h"
@@ -186,8 +187,13 @@ public:
 
       while (response->Read(&talkResponse))
       {
-        writer->Write(talkResponse);
+        if (!writer->Write(talkResponse))
+        {
+          c.TryCancel();
+          break;
+        }
       }
+      return response->Finish();
     }
     else
     {
@@ -294,20 +300,50 @@ public:
       grpc::ClientContext c;
       propagateHeaders(context, c);
 
-      TalkResponse talkResponse;
       auto s = client->TalkBidirectional(&c);
-      TalkRequest request;
 
-      // Forward client requests to backend
-      while (stream->Read(&request))
+      struct ThreadGuard
       {
-        s->Write(request);
-      }
+        std::thread &t;
+        ~ThreadGuard()
+        {
+          if (t.joinable())
+          {
+            t.join();
+          }
+        }
+      };
+
+      // Forward client requests to backend concurrently with backend reads
+      std::thread writer_thread([&stream, &s]() {
+        TalkRequest request;
+        while (stream->Read(&request))
+        {
+          if (!s->Write(request))
+          {
+            LOG(WARNING) << "Backend bidirectional stream closed prematurely";
+            break;
+          }
+        }
+        s->WritesDone();
+      });
+      ThreadGuard guard{writer_thread};
 
       // Forward backend responses to client
+      TalkResponse talkResponse;
       while (s->Read(&talkResponse))
       {
-        stream->Write(talkResponse);
+        if (!stream->Write(talkResponse))
+        {
+          LOG(WARNING) << "Client bidirectional stream closed prematurely";
+          c.TryCancel();
+          break;
+        }
+      }
+
+      if (writer_thread.joinable())
+      {
+        writer_thread.join();
       }
 
       return s->Finish();

@@ -24,8 +24,6 @@ dependencies:
   logging: ^1.2.0
   # https://pub.dev/packages/uuid
   uuid: ^4.5.1
-  # https://pub.dev/packages/test
-  test: ^1.25.8
   # https://pub.dev/packages/yaml
   yaml: ^3.1.2
   # https://pub.dev/packages/path
@@ -37,3 +35,5 @@ dependencies:
 dev_dependencies:
   # https://pub.dev/packages/lints
   lints: ^5.0.0
+  # https://pub.dev/packages/test
+  test: ^1.25.8

@@ -18,7 +18,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
@@ -48,7 +48,7 @@
       }
     },
     "iOS": {
-      "developmentTeam": "8HW45WG333"
+      "developmentTeam": null
     }
   },
   "plugins": {}

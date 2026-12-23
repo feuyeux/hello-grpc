@@ -51,10 +51,8 @@ genrule(
     name = "system_protoc",
     srcs = [],
     outs = ["protoc.exe"],
-    cmd = select({
-        "@platforms//os:windows": "cp /d/zoo/bin/protoc27.2.exe $@",
-        "//conditions:default": "echo '#!/bin/sh' > $@ && echo 'echo system_protoc is only functional on Windows >&2; exit 1' >> $@ && chmod +x $@",
-    }),
+    cmd = "echo '#!/bin/sh' > $@ && echo 'echo system_protoc is only functional on Windows >&2; exit 1' >> $@ && chmod +x $@",
+    cmd_bat = "if exist \"D:\\zoo\\bin\\protoc27.2.exe\" (copy /Y \"D:\\zoo\\bin\\protoc27.2.exe\" \"$@\" >NUL) else (for /f \"delims=\" %i in ('where protoc') do (copy /Y \"%i\" \"$@\" >NUL & exit /b 0))",
     executable = True,
 )
 

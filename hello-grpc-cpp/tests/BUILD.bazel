@@ -7,6 +7,7 @@ cc_test(
     deps = [
         "//common:hello_utils",
         "//common:hello_conn",
+        "//common:error_mapper",
         "//protos:hello_cc_grpc",
         "@catch2",
         "@com_github_google_glog//:glog",

@@ -25,6 +25,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLException;
 import org.feuyeux.grpc.discovery.EtcdNameResolverProvider;
 import org.feuyeux.grpc.discovery.NacosNameResolverProvider;
@@ -113,10 +115,10 @@ public class Connection {
   }
 
   public static int getGrcServerPort() {
-    if (currentPort == null) {
+    if (currentPort == null || currentPort.isBlank()) {
       return port;
     } else {
-      return Integer.parseInt(currentPort);
+      return Integer.parseInt(currentPort.trim());
     }
   }
 
@@ -138,8 +140,8 @@ public class Connection {
   public static ManagedChannel getChannel() throws SSLException {
     String connectTo;
     int port;
-    if (backPort != null) {
-      port = Integer.parseInt(backPort);
+    if (backPort != null && !backPort.isBlank()) {
+      port = Integer.parseInt(backPort.trim());
     } else {
       port = getGrcServerPort();
     }
@@ -228,37 +230,44 @@ public class Connection {
           ByteSequence.from(SVC_DISC_NAME + "/" + uri.toASCIIString(), StandardCharsets.US_ASCII);
       ByteSequence javaValue = ByteSequence.from(Long.toString(leaseId), StandardCharsets.US_ASCII);
       PutOption option = PutOption.builder().withLeaseId(leaseId).build();
-      etcd.getKVClient().put(javaKey, javaValue, option);
+      try {
+        etcd.getKVClient().put(javaKey, javaValue, option).get(5, TimeUnit.SECONDS);
 
-      // Cross-language compatible key: /etcd/hello-grpc -> "host:port", matching
-      // the Go/Python/Node.js/TypeScript registration format so this server is
-      // discoverable by every implementation's etcd client.
-      ByteSequence crossLangKey = ByteSequence.from(CROSS_LANG_ETCD_KEY, StandardCharsets.US_ASCII);
-      ByteSequence crossLangValue =
-          ByteSequence.from(getGrcServerHost() + ":" + getGrcServerPort(), StandardCharsets.US_ASCII);
-      etcd.getKVClient().put(crossLangKey, crossLangValue, option);
+        // Cross-language compatible key: /etcd/hello-grpc -> "host:port", matching
+        // the Go/Python/Node.js/TypeScript registration format so this server is
+        // discoverable by every implementation's etcd client.
+        ByteSequence crossLangKey =
+            ByteSequence.from(CROSS_LANG_ETCD_KEY, StandardCharsets.US_ASCII);
+        ByteSequence crossLangValue =
+            ByteSequence.from(
+                getGrcServerHost() + ":" + getGrcServerPort(), StandardCharsets.US_ASCII);
+        etcd.getKVClient().put(crossLangKey, crossLangValue, option).get(5, TimeUnit.SECONDS);
+      } catch (TimeoutException e) {
+        throw new ExecutionException("Timed out registering service in etcd", e);
+      }
 
       // Single long-lived keepAlive stream renews the lease backing both keys.
       // Do NOT wrap the Lease client (or the etcd Client) in try-with-resources
       // here: closing either immediately cancels this stream.
-      etcd.getLeaseClient().keepAlive(
-          leaseId,
-          new StreamObserver<>() {
-            @Override
-            public void onNext(LeaseKeepAliveResponse leaseKeepAliveResponse) {
-              log.debug("got renewal for lease: {}", leaseKeepAliveResponse.getID());
-            }
+      etcd.getLeaseClient()
+          .keepAlive(
+              leaseId,
+              new StreamObserver<>() {
+                @Override
+                public void onNext(LeaseKeepAliveResponse leaseKeepAliveResponse) {
+                  log.debug("got renewal for lease: {}", leaseKeepAliveResponse.getID());
+                }
 
-            @Override
-            public void onError(Throwable throwable) {
-              log.error("etcd lease keep-alive error", throwable);
-            }
+                @Override
+                public void onError(Throwable throwable) {
+                  log.error("etcd lease keep-alive error", throwable);
+                }
 
-            @Override
-            public void onCompleted() {
-              log.info("lease completed");
-            }
-          });
+                @Override
+                public void onCompleted() {
+                  log.info("lease completed");
+                }
+              });
     }
     if (isNacosDiscovery()) {
       ServerServiceDefinition serverServiceDefinition = bindableService.bindService();
@@ -283,10 +292,10 @@ public class Connection {
   }
 
   /**
-   * Release the etcd client used by {@link #register}, if any. Closing the
-   * client revokes its lease (etcd's lease TTL also expires it automatically),
-   * removing both the Java-native and cross-language registration keys.
-   * Safe to call multiple times or when no etcd registration was made.
+   * Release the etcd client used by {@link #register}, if any. Closing the client revokes its lease
+   * (etcd's lease TTL also expires it automatically), removing both the Java-native and
+   * cross-language registration keys. Safe to call multiple times or when no etcd registration was
+   * made.
    */
   public static void closeRegistration() {
     Client etcd = registrationClient;
@@ -302,8 +311,8 @@ public class Connection {
 
   private static String getDiscoveryEndpoint() {
     String endpoint;
-    if (discoveryEndpoint != null) {
-      if (!discoveryEndpoint.startsWith("http://")) {
+    if (discoveryEndpoint != null && !discoveryEndpoint.isBlank()) {
+      if (!discoveryEndpoint.startsWith("http://") && !discoveryEndpoint.startsWith("https://")) {
         endpoint = "http://" + discoveryEndpoint;
       } else {
         endpoint = discoveryEndpoint;

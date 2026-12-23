@@ -70,6 +70,7 @@ struct HelloServer: AsyncParsableCommand {
 
             // Create HelloService with backend configuration (client will be created lazily)
             let service = HelloService(backendConfig: backendConfig, certBasePath: options.certBasePath)
+            defer { service.shutdownBackendClient() }
             logger.info("Service initialized \(backendConfig != nil ? "with" : "without") backend configuration")
 
             let transport: HTTP2ServerTransport.Posix
@@ -86,7 +87,7 @@ struct HelloServer: AsyncParsableCommand {
                     logger.error("GRPC_SERVER 环境变量未设置，必须指定 host 以支持多实例启动")
                     throw RuntimeError("GRPC_SERVER 环境变量未设置，必须指定 host")
                 }
-                transport = createSecureTransport(
+                transport = try createSecureTransport(
                     options: options,
                     host: host,
                     port: conn.port ?? 9996,
@@ -162,11 +163,31 @@ struct HelloServer: AsyncParsableCommand {
         port: Int,
         config: HTTP2ServerTransport.Posix.Config,
         logger: Logger
-    ) -> HTTP2ServerTransport.Posix {
+    ) throws -> HTTP2ServerTransport.Posix {
         let keyPath = "\(options.certBasePath)/private.key"
         let chainPath = "\(options.certBasePath)/full_chain.pem"
 
         logger.info("Using certificates from: \(options.certBasePath)")
+
+        let hasKey = FileManager.default.fileExists(atPath: keyPath)
+        let hasChain = FileManager.default.fileExists(atPath: chainPath)
+        if !hasKey || !hasChain {
+            let allowFallback =
+                ProcessInfo.processInfo.environment["GRPC_HELLO_INSECURE_FALLBACK"] == "Y"
+            if allowFallback {
+                logger.warning(
+                    "GRPC_HELLO_INSECURE_FALLBACK=Y - TLS certificate files missing in \(options.certBasePath), falling back to plaintext"
+                )
+                return HTTP2ServerTransport.Posix(
+                    address: .ipv4(host: host, port: port),
+                    transportSecurity: .plaintext,
+                    config: config
+                )
+            }
+            throw RuntimeError(
+                "GRPC_HELLO_SECURE=Y but required TLS files are missing in \(options.certBasePath) (expected full_chain.pem and private.key; set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow insecure server)"
+            )
+        }
 
         // Create TLS certificate chain and private key
         return HTTP2ServerTransport.Posix(

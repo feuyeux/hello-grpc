@@ -9,6 +9,10 @@ permissions:
   pull-requests: write
   checks: read
 
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   dependabot-auto-merge:
     name: "Auto-merge Dependabot PRs"
@@ -34,7 +38,7 @@ jobs:
         if: contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri')
         uses: actions/setup-node@v4
         with:
-          node-version: "18"
+          node-version: "22"
 
       - name: Setup Rust (if needed)
         if: contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri')
@@ -55,14 +59,7 @@ jobs:
           npm install
           npm run tauri build --debug
 
-      - name: Auto-approve minor and patch updates
-        if: ${{ steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch' }}
-        run: gh pr review --approve "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Enable auto-merge for safe updates
+      - name: Enable auto-merge for safe updates (waits for required branch-protection checks)
         if: ${{ steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch' }}
         run: gh pr merge --auto --squash "$PR_URL"
         env:
@@ -100,16 +97,10 @@ jobs:
         uses: lewagon/wait-on-check-action@v1.3.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          check-name: "build"
+          check-name: "Build and Test Gateway"
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           wait-interval: 30
-          allowed-conclusions: success,neutral,skipped
-
-      - name: Auto-approve automated PRs
-        run: gh pr review --approve "$PR_URL"
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          allowed-conclusions: success
 
       - name: Enable auto-merge for automated PRs
         run: gh pr merge --auto --squash "$PR_URL"

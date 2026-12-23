@@ -17,8 +17,7 @@
 
 const grpc = require("@grpc/grpc-js")
 const protoLoader = require('@grpc/proto-loader');
-const { ReflectionService } = require('@grpc/reflection');
-const { otelEnabled, initOtel, getCounter } = require("../common/otel")
+const { otelEnabled, initOtel, shutdownOtel, getCounter } = require("../common/otel")
 const uuid = require('uuid');
 const { TalkResult, TalkResponse, ResultType } = require('../proto/landing_pb');
 const services = require('../proto/landing_grpc_pb');
@@ -149,7 +148,12 @@ async function main() {
 
     // C4 — gRPC Server Reflection. The official implementation consumes the
     // proto-loader package definition so it can expose file descriptors.
-    new ReflectionService(loadLandingPackageDefinition()).addToServer(server);
+    try {
+        const { ReflectionService } = require('@grpc/reflection');
+        new ReflectionService(loadLandingPackageDefinition()).addToServer(server);
+    } catch (err) {
+        logger.warn("gRPC Server Reflection unavailable: %s", err.message);
+    }
 
     // Set up signal handlers for graceful shutdown
     setupSignalHandlers(server);
@@ -206,12 +210,13 @@ function gracefulShutdown(server) {
         process.exit(1);
     }, 10000); // 10 seconds timeout
 
-    server.tryShutdown(() => {
+    server.tryShutdown(async () => {
         clearTimeout(forceShutdownTimeout);
         // Clean up etcd registration if active
         if (global.__etcdCleanup) {
             global.__etcdCleanup();
         }
+        await shutdownOtel();
         logger.info("Server shutdown complete");
         process.exit(0);
     });
@@ -425,6 +430,11 @@ function talkOneAnswerMore(call) {
                 // the failure with fabricated local responses.
                 call.emit('error', toGrpcError(error, ""));
             });
+
+            call.on('cancelled', function () {
+                logger.info("TalkOneAnswerMore client cancelled, cancelling backend call");
+                nextCall.cancel();
+            });
         } catch (e) {
             logger.error("Failed to create backend call: %s", e.message);
             call.emit('error', toGrpcError(e, ""));
@@ -497,12 +507,19 @@ function talkMoreAnswerOne(call, callback) {
         logger.info("TalkMoreAnswerOne FORWARDING to next service");
 
         try {
+            let completed = false;
+            function finish(err, res) {
+                if (completed) return;
+                completed = true;
+                callback(err, res);
+            }
+
             const nextCall = backendClient.talkMoreAnswerOne(metadata, function (err, response) {
                 if (err) {
                     logger.error("TalkMoreAnswerOne ERROR from backend: %s", err.message);
                     // Propagate the backend's real gRPC status instead of masking
                     // the failure with a fabricated local aggregate response.
-                    callback(toGrpcError(err, ""), null);
+                    finish(toGrpcError(err, ""), null);
                 } else {
                     logger.info("TalkMoreAnswerOne RESPONSE from next service: status=%d, resultsCount=%d",
                         response.getStatus(),
@@ -510,8 +527,13 @@ function talkMoreAnswerOne(call, callback) {
                     );
                     logger.info("TalkMoreAnswerOne COMPLETION TIME: %s", new Date().toISOString());
                     logger.info("============================");
-                    callback(null, response);
+                    finish(null, response);
                 }
+            });
+
+            nextCall.on('error', function (err) {
+                logger.error("TalkMoreAnswerOne stream ERROR from backend: %s", err.message);
+                finish(toGrpcError(err, ""), null);
             });
 
             call.on('data', function (request) {
@@ -526,9 +548,14 @@ function talkMoreAnswerOne(call, callback) {
                 nextCall.end();
             });
 
+            call.on('cancelled', function () {
+                logger.info("TalkMoreAnswerOne client cancelled, cancelling backend call");
+                nextCall.cancel();
+            });
+
             call.on('error', function (e) {
                 logger.error("TalkMoreAnswerOne CLIENT ERROR: %s", e.message);
-                nextCall.end();
+                nextCall.cancel();
             });
         } catch (e) {
             logger.error("Failed to create backend call: %s", e.message);
@@ -681,9 +708,14 @@ function talkBidirectional(call) {
                 nextCall.end();
             });
 
+            call.on('cancelled', function () {
+                logger.info("TalkBidirectional client cancelled, cancelling backend call");
+                nextCall.cancel();
+            });
+
             call.on('error', function (error) {
                 logger.error("TalkBidirectional CLIENT ERROR: %s", error.message);
-                nextCall.end();
+                nextCall.cancel();
             });
         } catch (e) {
             logger.error("Failed to create backend call: %s", e.message);
@@ -760,7 +792,7 @@ function handleLocalTalkBidirectional(call, initialCount) {
  */
 function hasBackend() {
     const backend = process.env.GRPC_HELLO_BACKEND;
-    return typeof backend !== 'undefined' && backend !== null;
+    return Boolean(backend && backend.trim());
 }
 
 /**
@@ -821,8 +853,19 @@ function propagateHeaders(methodName, call) {
     return metadata;
 }
 
-// Start the server
-main().catch(err => {
-    logger.error("Failed to start server: %s", err.message);
-    process.exit(1);
-});
+// Start the server when executed directly
+if (require.main === module) {
+    main().catch(err => {
+        logger.error("Failed to start server: %s", err.message);
+        process.exit(1);
+    });
+}
+
+module.exports = {
+    talk,
+    talkOneAnswerMore,
+    talkMoreAnswerOne,
+    talkBidirectional,
+    hasBackend,
+    createResult
+};

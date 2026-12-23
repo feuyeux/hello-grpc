@@ -7,7 +7,7 @@
 # python -m grpc.tools.protoc --version
 # 由 grpcio-tools 版本决定； 注意与 protoc --version兼容
 # https://pypi.org/project/grpcio-tools/
-grpcio-tools==1.86.0
+grpcio-tools==1.86.1
 grpcio-testing==1.86.1
 # OpenTelemetry SDK + stdout exporter. Pinned to the same minor
 # versions as opentelemetry-instrumentation-grpc to avoid the
@@ -23,7 +23,7 @@ opentelemetry-api==1.46.2
 # three core packages below must move together with the api pin above and with
 # opentelemetry-instrumentation-grpc (0.65b0 is the pre-release line released
 # alongside core 1.44.0). Mixing 1.44.0 with 1.43.0 makes pip fail to resolve.
-opentelemetry-sdk==1.46.1
+opentelemetry-sdk==1.46.2
 opentelemetry-exporter-otlp-proto-common==1.46.2
 # https://pypi.org/project/opentelemetry-instrumentation-grpc/
 opentelemetry-instrumentation-grpc==0.67b2
@@ -32,4 +32,4 @@ opentelemetry-instrumentation-grpc==0.67b2
 grpcio-health-checking==1.86.1
 # C4 — gRPC Server Reflection
 # https://pypi.org/project/grpcio-reflection/
-grpcio-reflection==1.86.0
+grpcio-reflection==1.86.1

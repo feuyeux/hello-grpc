@@ -31,6 +31,9 @@ public class HeaderServerInterceptor implements ServerInterceptor {
       }
     }
     for (String keyName : requestHeaders.keys()) {
+      if (keyName.endsWith(Metadata.BINARY_HEADER_SUFFIX)) {
+        continue;
+      }
       Metadata.Key<String> key = Metadata.Key.of(keyName, Metadata.ASCII_STRING_MARSHALLER);
       String metadata = requestHeaders.get(key);
       log.info("->H {}:{}", key, metadata);

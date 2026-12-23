@@ -42,13 +42,21 @@ pub fn build_link_requests() -> LinkedList<TalkRequest> {
 }
 
 pub fn thanks(key: &str) -> &str {
-    ANS_MAP.lock().unwrap().get(key).unwrap()
+    ANS_MAP
+        .lock()
+        .unwrap()
+        .get(key)
+        .copied()
+        .unwrap_or("Thank you")
 }
 
 #[inline]
 pub fn random_id(max: i32) -> String {
+    if max <= 0 {
+        return "0".to_string();
+    }
     let mut rng = rand::rng(); // Using rand 0.9.x API
-    format!("{}", rng.random_range(0..max)) // Using rand 0.9.x API
+    format!("{}", rng.random_range(0..=max)) // Inclusive range so all greetings (0..=5) can be selected
 }
 
 pub fn get_version() -> String {

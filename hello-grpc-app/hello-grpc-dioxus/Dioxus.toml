@@ -1,0 +1,7 @@
+[application]
+name = "hello-grpc-dioxus"
+default_platform = "desktop"
+
+[bundle]
+identifier = "org.feuyeux.hello-grpc-dioxus"
+publisher = "feuyeux"

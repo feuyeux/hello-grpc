@@ -263,7 +263,7 @@ fix_ios_certificates() {
                 # 更新Bundle ID (需要jq工具，如果没有就用sed)
                 if command -v jq &> /dev/null; then
                     local temp_file=$(mktemp)
-                    jq ".tauri.bundle.identifier = \"com.feuyeux.hello-grpc-tauri\"" "$tauri_conf" > "$temp_file"
+                    jq 'if has("identifier") then .identifier = "com.feuyeux.hello-grpc-tauri" else .tauri.bundle.identifier = "com.feuyeux.hello-grpc-tauri" end' "$tauri_conf" > "$temp_file"
                     mv "$temp_file" "$tauri_conf"
                 else
                     sed -i '' 's/"identifier": "[^"]*"/"identifier": "com.feuyeux.hello-grpc-tauri"/' "$tauri_conf"
@@ -446,13 +446,16 @@ build_flutter_android() {
     # 检查Android签名密钥
     local keystore_file="android/app/keystore/hello-grpc-release.keystore"
     if [ ! -f "$keystore_file" ]; then
+        if [ -z "${ANDROID_KEYSTORE_PASS:-}" ] || [ -z "${ANDROID_KEY_PASS:-}" ]; then
+            log_error "ANDROID_KEYSTORE_PASS and ANDROID_KEY_PASS must be set to create the Android release keystore"
+            return 1
+        fi
         log_info "创建Android签名密钥..."
         mkdir -p android/app/keystore
         keytool -genkey -v -keystore "$keystore_file" \
             -alias hello-grpc-key -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass hello-grpc-2024 -keypass hello-grpc-2024 \
-            -dname "CN=Hello gRPC Flutter, OU=Development, O=Feuyeux, L=Shanghai, ST=Shanghai, C=CN" \
-            2>/dev/null || true
+            -storepass "$ANDROID_KEYSTORE_PASS" -keypass "$ANDROID_KEY_PASS" \
+            -dname "CN=Hello gRPC Flutter, OU=Development, O=Feuyeux, L=Shanghai, ST=Shanghai, C=CN"
     fi
     
     # 构建APK

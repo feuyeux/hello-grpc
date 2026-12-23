@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
 use tonic::{
-    IntoRequest, Request, Response, Status, Streaming,
+    Request, Response, Status, Streaming,
     codec::CompressionEncoding,
     metadata::{KeyAndValueRef, MetadataMap},
     transport::{Channel, Identity, Server, ServerTlsConfig},
@@ -82,7 +82,6 @@ impl ServerMetrics {
 // Configure connection pool size and timeouts
 const CONNECTION_POOL_SIZE: usize = 5;
 const REQUEST_TIMEOUT_MS: u64 = 5000;
-const GRACEFUL_SHUTDOWN_TIMEOUT_MS: u64 = 10000;
 
 /// C5 — Logging interceptor: logs each incoming gRPC request before forwarding.
 fn log_request(req: Request<()>) -> Result<Request<()>, Status> {
@@ -174,8 +173,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
         let mut pool = Vec::with_capacity(CONNECTION_POOL_SIZE);
         for i in 0..CONNECTION_POOL_SIZE {
-            // build_client() returns the client directly, not a Result
-            let client = build_client().await;
+            let client = build_client().await.map_err(|e| -> Box<dyn Error> { e })?;
             pool.push(Some(client));
             info!("Created connection #{} in pool", i);
         }
@@ -277,29 +275,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    // Create the server future with all services on the same router
-    let server_future = server
+    // Run the server with graceful shutdown on SIGINT / SIGTERM
+    server
         .add_service(service)
         .add_service(health_service)
         .add_service(reflection_service)
-        .serve(address);
+        .serve_with_shutdown(address, shutdown_signal())
+        .await?;
 
-    // Use a separate future for shutdown signal
-    let shutdown = shutdown_signal();
-
-    // Wait for either server completion or shutdown signal
-    tokio::select! {
-        result = server_future => {
-            // This branch should only execute if the server encounters an error
-            error!("Server exited unexpectedly: {:?}", result);
-        }
-        _ = shutdown => {
-            info!("Server shutting down gracefully");
-        }
-    }
-
-    // Wait for any ongoing requests to complete (maximum wait time)
-    tokio::time::sleep(Duration::from_millis(GRACEFUL_SHUTDOWN_TIMEOUT_MS)).await;
     info!("Server shutdown complete");
 
     Ok(())
@@ -308,33 +291,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
 /// Waits for termination signals to initiate graceful shutdown.
 /// Handles CTRL+C on all platforms and SIGTERM on Unix platforms.
 async fn shutdown_signal() {
-    // Wait for CTRL+C
-    tokio::signal::ctrl_c()
-        .await
-        .expect("Failed to install CTRL+C signal handler");
-
-    // Wait for SIGTERM
-    #[cfg(unix)]
-    {
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("Failed to install SIGTERM signal handler");
-
-        tokio::select! {
-            _ = sigterm.recv() => {
-                info!("Received SIGTERM signal");
-            }
-            _ = tokio::signal::ctrl_c() => {
-                info!("Received second CTRL+C signal");
-            }
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
+    let ctrl_c = async {
         tokio::signal::ctrl_c()
             .await
-            .expect("Failed to install second CTRL+C signal handler");
-        info!("Received second CTRL+C signal");
+            .expect("Failed to install CTRL+C signal handler");
+        info!("Received CTRL+C signal");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("Failed to install SIGTERM signal handler")
+            .recv()
+            .await;
+        info!("Received SIGTERM signal");
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
     }
 }
 
@@ -343,26 +321,14 @@ fn get_server_port() -> String {
     env::var("GRPC_SERVER_PORT").unwrap_or_else(|_| "9996".to_string())
 }
 
-// Helper function to propagate tracing headers
-fn propagate_headers(request: &mut Request<TalkRequest>) -> MetadataMap {
-    let mut headers_map = MetadataMap::new();
-
-    // First collect the values we need to copy
-    let mut values_to_copy = Vec::new();
+// Helper function to copy tracing headers from inbound to outbound metadata
+fn copy_tracing_headers(src: &MetadataMap, dst: &mut MetadataMap) {
     for &key_name in TRACING_KEYS {
-        if let Some(value) = request.metadata().get(key_name) {
+        if let Some(value) = src.get(key_name) {
             debug!("Propagating tracing header: {}={:?}", key_name, value);
-            values_to_copy.push((key_name, value.clone()));
+            dst.insert(key_name, value.clone());
         }
     }
-
-    // Now insert the values into both maps
-    for (key, value) in values_to_copy {
-        request.metadata_mut().insert(key, value.clone());
-        headers_map.insert(key, value);
-    }
-
-    headers_map
 }
 
 // Helper function to log metadata
@@ -441,8 +407,13 @@ impl ProtoServer {
             }
 
             // If no clients available, try to create a new one
-            // build_client() returns the client directly, not a Result
-            let client = build_client().await;
+            let client = match build_client().await {
+                Ok(client) => client,
+                Err(e) => {
+                    error!("Failed to create backend client: {}", e);
+                    return None;
+                }
+            };
 
             // Try to replace a None slot if available
             for client_opt in pool_guard.iter_mut() {
@@ -463,7 +434,7 @@ impl LandingService for ProtoServer {
     /// Implements the unary RPC method 'Talk'.
     async fn talk(
         &self,
-        mut request: Request<TalkRequest>,
+        request: Request<TalkRequest>,
     ) -> Result<Response<TalkResponse>, Status> {
         self.metrics.record_request().await;
 
@@ -475,14 +446,11 @@ impl LandingService for ProtoServer {
 
         // If backend is configured, proxy the request
         if !self.backend.is_empty() {
-            // Propagate tracing headers
-            propagate_headers(&mut request);
-
             match self.get_client().await {
                 Some(mut client) => {
-                    // Set timeout for the backend request
-                    let mut req = request.into_request();
-                    req.set_timeout(Duration::from_millis(REQUEST_TIMEOUT_MS - 500)); // Slightly shorter than server timeout
+                    let mut req = Request::new(talk_request.clone());
+                    copy_tracing_headers(request.metadata(), req.metadata_mut());
+                    req.set_timeout(Duration::from_millis(REQUEST_TIMEOUT_MS - 500));
 
                     match client.talk(req).await {
                         Ok(response) => {
@@ -523,6 +491,8 @@ impl LandingService for ProtoServer {
         &self,
         request: Request<TalkRequest>,
     ) -> Result<Response<Self::TalkOneAnswerMoreStream>, Status> {
+        self.metrics.record_request().await;
+
         let talk_request = request.get_ref();
         info!(
             "Server streaming call received - data: {}, meta: {}",
@@ -536,27 +506,40 @@ impl LandingService for ProtoServer {
         if !self.backend.is_empty() {
             if let Some(client) = self.get_client().await {
                 let mut client_clone = client.clone();
+                let mut outbound = Request::new(talk_request.clone());
+                copy_tracing_headers(request.metadata(), outbound.metadata_mut());
 
-                match client_clone.talk_one_answer_more(request).await {
+                match client_clone.talk_one_answer_more(outbound).await {
                     Ok(response) => {
                         let mut stream = response.into_inner();
 
-                        // Spawn a task to forward responses from backend to client
+                        // Spawn a task to forward responses and errors from backend to client
                         tokio::spawn(async move {
-                            while let Some(result) = stream.message().await.unwrap_or(None) {
-                                if tx.send(Ok(result)).await.is_err() {
-                                    break;
+                            loop {
+                                match stream.message().await {
+                                    Ok(Some(result)) => {
+                                        if tx.send(Ok(result)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Ok(None) => break,
+                                    Err(status) => {
+                                        let _ = tx.send(Err(status)).await;
+                                        break;
+                                    }
                                 }
                             }
                         });
                     }
                     Err(status) => {
                         error!("Backend streaming call failed: {}", status);
+                        self.metrics.record_error();
                         return Err(status);
                     }
                 }
             } else {
                 error!("Backend configured but client not available");
+                self.metrics.record_error();
                 return Err(Status::internal("Backend connection not available"));
             }
         } else {
@@ -596,9 +579,12 @@ impl LandingService for ProtoServer {
         &self,
         request: Request<Streaming<TalkRequest>>,
     ) -> Result<Response<TalkResponse>, Status> {
+        self.metrics.record_request().await;
+
         info!("Client streaming call received");
         log_metadata("TalkMoreAnswerOne", request.metadata());
 
+        let inbound_metadata = request.metadata().clone();
         let mut inbound_stream = request.into_inner();
 
         // If backend is configured, proxy the request
@@ -613,23 +599,27 @@ impl LandingService for ProtoServer {
                         Ok(request) => requests.push(request),
                         Err(status) => {
                             error!("Error receiving client stream: {}", status);
+                            self.metrics.record_error();
                             return Err(status);
                         }
                     }
                 }
 
-                // Forward collected requests to backend
-                let outbound = Request::new(stream::iter(requests));
+                // Forward collected requests to backend with tracing headers
+                let mut outbound = Request::new(stream::iter(requests));
+                copy_tracing_headers(&inbound_metadata, outbound.metadata_mut());
 
                 match client_clone.talk_more_answer_one(outbound).await {
                     Ok(response) => Ok(Response::new(response.into_inner())),
                     Err(status) => {
                         error!("Backend client streaming call failed: {}", status);
+                        self.metrics.record_error();
                         Err(status)
                     }
                 }
             } else {
                 error!("Backend configured but client not available");
+                self.metrics.record_error();
                 Err(Status::internal("Backend connection not available"))
             }
         } else {
@@ -648,6 +638,7 @@ impl LandingService for ProtoServer {
                     }
                     Err(status) => {
                         error!("Error receiving client stream: {}", status);
+                        self.metrics.record_error();
                         return Err(status);
                     }
                 }
@@ -671,9 +662,12 @@ impl LandingService for ProtoServer {
         &self,
         request: Request<Streaming<TalkRequest>>,
     ) -> Result<Response<Self::TalkBidirectionalStream>, Status> {
+        self.metrics.record_request().await;
+
         info!("Bidirectional streaming call received");
         log_metadata("TalkBidirectional", request.metadata());
 
+        let inbound_metadata = request.metadata().clone();
         let mut request_stream = request.into_inner();
 
         // If backend is configured, proxy the request
@@ -681,32 +675,47 @@ impl LandingService for ProtoServer {
             if let Some(client) = self.get_client().await {
                 let mut client_clone = client.clone();
                 let (tx, rx) = mpsc::channel(4);
+                let (req_tx, req_rx) = mpsc::channel(16);
 
-                // Collect all incoming requests
-                let mut requests = Vec::new();
-                while let Some(result) = request_stream.next().await {
-                    match result {
-                        Ok(request) => requests.push(request),
-                        Err(status) => {
-                            error!("Error receiving bidirectional stream: {}", status);
-                            return Err(status);
+                // Stream incoming client requests concurrently to backend
+                tokio::spawn(async move {
+                    while let Some(result) = request_stream.next().await {
+                        match result {
+                            Ok(req_item) => {
+                                if req_tx.send(req_item).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(status) => {
+                                error!("Error receiving bidirectional stream: {}", status);
+                                break;
+                            }
                         }
                     }
-                }
+                });
 
-                // Forward collected requests to backend
-                let outbound = Request::new(stream::iter(requests));
+                let mut outbound =
+                    Request::new(tokio_stream::wrappers::ReceiverStream::new(req_rx));
+                copy_tracing_headers(&inbound_metadata, outbound.metadata_mut());
 
                 match client_clone.talk_bidirectional(outbound).await {
                     Ok(response) => {
                         let mut response_stream = response.into_inner();
 
-                        // Spawn a task to forward responses
+                        // Spawn a task to forward responses and errors from backend
                         tokio::spawn(async move {
-                            while let Some(result) = response_stream.message().await.unwrap_or(None)
-                            {
-                                if tx.send(Ok(result)).await.is_err() {
-                                    break;
+                            loop {
+                                match response_stream.message().await {
+                                    Ok(Some(result)) => {
+                                        if tx.send(Ok(result)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Ok(None) => break,
+                                    Err(status) => {
+                                        let _ = tx.send(Err(status)).await;
+                                        break;
+                                    }
                                 }
                             }
                         });
@@ -717,11 +726,13 @@ impl LandingService for ProtoServer {
                     }
                     Err(status) => {
                         error!("Backend bidirectional streaming call failed: {}", status);
+                        self.metrics.record_error();
                         Err(status)
                     }
                 }
             } else {
                 error!("Backend configured but client not available");
+                self.metrics.record_error();
                 Err(Status::internal("Backend connection not available"))
             }
         } else {
@@ -750,6 +761,38 @@ impl LandingService for ProtoServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
+    use tokio_stream::wrappers::TcpListenerStream;
+
+    async fn spawn_test_server() -> (LandingServiceClient<Channel>, tokio::sync::oneshot::Sender<()>)
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let incoming = TcpListenerStream::new(listener);
+
+        let metrics = Arc::new(ServerMetrics::new());
+        let service = LandingServiceServer::new(ProtoServer {
+            backend: String::new(),
+            client_pool: None,
+            metrics,
+        });
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            Server::builder()
+                .add_service(service)
+                .serve_with_incoming_shutdown(incoming, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let client = LandingServiceClient::connect(format!("http://{}", addr))
+            .await
+            .unwrap();
+        (client, shutdown_tx)
+    }
 
     #[test]
     fn create_response_rejects_invalid_data() {
@@ -757,5 +800,109 @@ mod tests {
             let error = create_response(invalid.to_string()).unwrap_err();
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
+    }
+
+    #[tokio::test]
+    async fn test_landing_service_all_four_rpcs() {
+        let (mut client, shutdown_tx) = spawn_test_server().await;
+
+        // 1. Unary: talk
+        let unary_resp = client
+            .talk(TalkRequest {
+                data: "0".to_string(),
+                meta: "TEST".to_string(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(unary_resp.status, 200);
+        assert_eq!(unary_resp.results.len(), 1);
+        assert_eq!(
+            unary_resp.results[0].kv.get("data").map(String::as_str),
+            Some("Hello,Thank you very much")
+        );
+
+        // 2. Server streaming: talk_one_answer_more
+        let mut server_stream = client
+            .talk_one_answer_more(TalkRequest {
+                data: "0,1,2".to_string(),
+                meta: "TEST".to_string(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let mut streamed = Vec::new();
+        while let Some(item) = server_stream.message().await.unwrap() {
+            streamed.push(item);
+        }
+        assert_eq!(streamed.len(), 3);
+        assert_eq!(
+            streamed[1].results[0].kv.get("data").map(String::as_str),
+            Some("Bonjour,Merci beaucoup")
+        );
+
+        // 3. Client streaming: talk_more_answer_one
+        let reqs = vec![
+            TalkRequest {
+                data: "0".to_string(),
+                meta: "TEST".to_string(),
+            },
+            TalkRequest {
+                data: "5".to_string(),
+                meta: "TEST".to_string(),
+            },
+        ];
+        let client_stream_resp = client
+            .talk_more_answer_one(stream::iter(reqs))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(client_stream_resp.status, 200);
+        assert_eq!(client_stream_resp.results.len(), 2);
+        assert_eq!(
+            client_stream_resp.results[1]
+                .kv
+                .get("data")
+                .map(String::as_str),
+            Some("안녕하세요,대단히 감사합니다")
+        );
+
+        // 4. Bidirectional streaming: talk_bidirectional
+        let bidi_reqs = vec![
+            TalkRequest {
+                data: "2".to_string(),
+                meta: "TEST".to_string(),
+            },
+            TalkRequest {
+                data: "4".to_string(),
+                meta: "TEST".to_string(),
+            },
+        ];
+        let mut bidi_stream = client
+            .talk_bidirectional(stream::iter(bidi_reqs))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut bidi_responses = Vec::new();
+        while let Some(item) = bidi_stream.message().await.unwrap() {
+            bidi_responses.push(item);
+        }
+        assert_eq!(bidi_responses.len(), 2);
+        assert_eq!(
+            bidi_responses[0].results[0]
+                .kv
+                .get("data")
+                .map(String::as_str),
+            Some("Hola,Muchas Gracias")
+        );
+        assert_eq!(
+            bidi_responses[1].results[0]
+                .kv
+                .get("data")
+                .map(String::as_str),
+            Some("Ciao,Mille Grazie")
+        );
+
+        let _ = shutdown_tx.send(());
     }
 }

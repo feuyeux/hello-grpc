@@ -5,7 +5,7 @@
 #
 # Defaults:
 #   port: 9996        (the same default that server_start.sh binds)
-#   proc: "proto_server"   (the running command we pgrep against)
+#   proc: "hello_server"   (the running command we pgrep against)
 #
 # Usage:
 #   ./stop_server.sh                  # graceful TERM, then KILL after 5s
@@ -32,7 +32,7 @@ log_error()   { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 PORT="9996"
 FORCE=false
 VERBOSE=false
-PROCESS_PATTERN="proto_server"
+PROCESS_PATTERN="hello_server"
 
 show_help() {
     cat <<EOF

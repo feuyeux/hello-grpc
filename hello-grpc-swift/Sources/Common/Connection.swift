@@ -17,7 +17,8 @@ public class HelloConn: Connection {
     public var backendPort: Int?
 
     public var hasBackend: Bool {
-        backendHost != nil && !backendHost!.isEmpty
+        guard let backendHost else { return false }
+        return !backendHost.isEmpty
     }
 
     public init() {
@@ -75,8 +76,8 @@ public class HelloConn: Connection {
         }
 
         logger.info("Hello service port: \(port ?? 9996)")
-        if hasBackend {
-            logger.info("Backend configured: \(backendHost!):\(backendPort ?? 9996)")
+        if let backendHost, !backendHost.isEmpty {
+            logger.info("Backend configured: \(backendHost):\(backendPort ?? 9996)")
         }
     }
 }

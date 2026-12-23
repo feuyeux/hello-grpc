@@ -7,9 +7,13 @@ on:
   workflow_dispatch: # Allow manual trigger
   push:
     paths:
-      - 'hello-grpc-gateway/go.mod'
-      - 'hello-grpc-gateway/go.sum'
+      - 'hello-grpc-app/hello-grpc-gateway/go.mod'
+      - 'hello-grpc-app/hello-grpc-gateway/go.sum'
       - '.github/workflows/gateway-deps.yml'
+
+permissions:
+  contents: write
+  pull-requests: write
 
 concurrency:
   group: gateway-deps-${{ github.ref }}
@@ -39,13 +43,13 @@ jobs:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
-        key: ${{ runner.os }}-go-gateway-${{ hashFiles('hello-grpc-gateway/go.mod') }}
+        key: ${{ runner.os }}-go-gateway-${{ hashFiles('hello-grpc-app/hello-grpc-gateway/go.mod') }}
         restore-keys: |
           ${{ runner.os }}-go-gateway-
 
     - name: Check for outdated dependencies
       id: check-deps
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         echo "Checking for outdated Go dependencies..."
         
@@ -80,7 +84,7 @@ jobs:
 
     - name: Update dependencies
       if: steps.check-deps.outputs.has_updates == 'true'
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         echo "Updating Go dependencies..."
         
@@ -100,11 +104,11 @@ jobs:
 
     - name: Generate update summary
       if: steps.check-deps.outputs.has_updates == 'true'
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         echo "## Go Dependencies Update Summary" > ../update_summary.md
         echo "" >> ../update_summary.md
-        echo "**Project**: hello-grpc-gateway" >> ../update_summary.md
+        echo "**Project**: hello-grpc-app/hello-grpc-gateway" >> ../update_summary.md
         echo "**Date**: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> ../update_summary.md
         echo "**Updated Dependencies**: ${{ steps.check-deps.outputs.outdated_count }}" >> ../update_summary.md
         echo "" >> ../update_summary.md
@@ -152,7 +156,7 @@ jobs:
           feuyeux
         
     - name: Check security vulnerabilities
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         echo "Checking for security vulnerabilities..."
         
@@ -165,7 +169,7 @@ jobs:
         govulncheck ./... || echo "Vulnerability check completed with warnings"
 
     - name: Generate dependency report
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         echo "## Gateway Dependency Analysis" > ../gateway_deps_analysis.md
         echo "" >> ../gateway_deps_analysis.md
@@ -174,7 +178,7 @@ jobs:
         
         echo "### Direct Dependencies:" >> ../gateway_deps_analysis.md
         echo "\`\`\`" >> ../gateway_deps_analysis.md
-        go list -m all | grep -v "hello-grpc/hello-grpc-gateway" | head -20 >> ../gateway_deps_analysis.md
+        go list -m all | grep -v "hello-grpc/hello-grpc-app/hello-grpc-gateway" | head -20 >> ../gateway_deps_analysis.md
         echo "\`\`\`" >> ../gateway_deps_analysis.md
         echo "" >> ../gateway_deps_analysis.md
         
@@ -211,9 +215,9 @@ jobs:
         go-version: '1.23'
 
     - name: Build gateway
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
-        echo "Building hello-grpc-gateway..."
+        echo "Building hello-grpc-app/hello-grpc-gateway..."
         go build -v -o grpc-gateway ./...
         
         # Check if binary was created
@@ -226,7 +230,7 @@ jobs:
         fi
 
     - name: Run tests
-      working-directory: hello-grpc-gateway
+      working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         if go list ./... | grep -q test; then
           echo "Running tests..."
@@ -241,5 +245,5 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: gateway-coverage-${{ github.run_number }}
-        path: hello-grpc-gateway/coverage.*
+        path: hello-grpc-app/hello-grpc-gateway/coverage.*
         retention-days: 7

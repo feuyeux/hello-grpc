@@ -8,6 +8,8 @@ import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.metrics.LongCounter
 import io.opentelemetry.api.metrics.Meter
 import io.opentelemetry.api.trace.Tracer
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator
+import io.opentelemetry.context.propagation.ContextPropagators
 import io.opentelemetry.exporter.logging.LoggingMetricExporter
 import io.opentelemetry.exporter.logging.LoggingSpanExporter
 import io.opentelemetry.instrumentation.grpc.v1_6.GrpcTelemetry
@@ -34,26 +36,49 @@ import io.opentelemetry.semconv.ResourceAttributes
 object Otel {
     const val ENV_OTEL_ENABLED = "GRPC_HELLO_OTEL"
 
+    @Volatile
+    private var sdkInstance: OpenTelemetrySdk? = null
+
     fun enabled(): Boolean = System.getenv(ENV_OTEL_ENABLED) == "Y"
 
     @JvmStatic
     fun initOtel(serviceName: String): OpenTelemetry {
         if (!enabled()) return OpenTelemetry.noop()
-        val resource: Resource = Resource.getDefault().merge(
-            Resource.create(Attributes.of(ResourceAttributes.SERVICE_NAME, serviceName))
-        )
-        val tracerProvider = SdkTracerProvider.builder()
-            .addSpanProcessor(SimpleSpanProcessor.create(LoggingSpanExporter.create()))
-            .setResource(resource)
-            .build()
-        val meterProvider = SdkMeterProvider.builder()
-            .registerMetricReader(PeriodicMetricReader.create(LoggingMetricExporter.create()))
-            .setResource(resource)
-            .build()
-        return OpenTelemetrySdk.builder()
-            .setTracerProvider(tracerProvider)
-            .setMeterProvider(meterProvider)
-            .build()
+        sdkInstance?.let { return it }
+        synchronized(this) {
+            sdkInstance?.let { return it }
+            val resource: Resource = Resource.getDefault().merge(
+                Resource.create(Attributes.of(ResourceAttributes.SERVICE_NAME, serviceName))
+            )
+            val tracerProvider = SdkTracerProvider.builder()
+                .addSpanProcessor(SimpleSpanProcessor.create(LoggingSpanExporter.create()))
+                .setResource(resource)
+                .build()
+            val meterProvider = SdkMeterProvider.builder()
+                .registerMetricReader(PeriodicMetricReader.create(LoggingMetricExporter.create()))
+                .setResource(resource)
+                .build()
+            val sdk = OpenTelemetrySdk.builder()
+                .setTracerProvider(tracerProvider)
+                .setMeterProvider(meterProvider)
+                .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
+                .build()
+            sdkInstance = sdk
+            return sdk
+        }
+    }
+
+    @JvmStatic
+    fun shutdown() {
+        val sdk = synchronized(this) {
+            val current = sdkInstance
+            sdkInstance = null
+            current
+        }
+        sdk?.let {
+            it.sdkTracerProvider.close()
+            it.sdkMeterProvider.close()
+        }
     }
 
     @JvmStatic

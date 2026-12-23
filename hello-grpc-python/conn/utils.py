@@ -171,7 +171,7 @@ def random_id(end):
     Returns:
         str: Random ID as a string
     """
-    return str(random.randint(0, end))
+    return str(random.randrange(0, end))
 
 
 def get_version():

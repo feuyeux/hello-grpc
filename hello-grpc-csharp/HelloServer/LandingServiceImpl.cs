@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Threading.Tasks;
@@ -17,9 +18,28 @@ namespace HelloServer
     /// </summary>
     public class LandingServiceImpl : LandingService.LandingServiceBase
     {
+        private static readonly HashSet<string> TracingHeaders = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "x-request-id",
+            "x-b3-traceid",
+            "x-b3-spanid",
+            "x-b3-parentspanid",
+            "x-b3-sampled",
+            "x-b3-flags",
+            "x-ot-span-context"
+        };
+
         private readonly ILog _log = LogManager.GetLogger(typeof(LandingServiceImpl));
         private LandingService.LandingServiceClient? _protoClient;
         private readonly Counter<long> _rpcCallsCounter = Common.Otel.RpcCallsCounter();
+
+        private void RecordRpcCall(string methodName)
+        {
+            _rpcCallsCounter.Add(1,
+                new KeyValuePair<string, object?>("rpc.system", "grpc"),
+                new KeyValuePair<string, object?>("rpc.service", "LandingService"),
+                new KeyValuePair<string, object?>("rpc.method", methodName));
+        }
 
         /// <summary>
         /// Sets the backend client for proxy mode operation.
@@ -36,28 +56,26 @@ namespace HelloServer
         /// <param name="request">The incoming request</param>
         /// <param name="context">The server call context</param>
         /// <returns>The response</returns>
-        public override Task<TalkResponse> Talk(TalkRequest request, ServerCallContext context)
+        public override async Task<TalkResponse> Talk(TalkRequest request, ServerCallContext context)
         {
             _log.Info($"Talk REQUEST: data={request.Data}, meta={request.Meta}");
-            _rpcCallsCounter.Add(1);
+            RecordRpcCall("Talk");
 
             if (_protoClient == null)
             {
                 // Direct mode: handle request locally
                 LogHeaders(context);
-                var response = new TalkResponse
+                return new TalkResponse
                 {
                     Status = 200,
                     Results = { BuildResult(request.Data) }
                 };
-                return Task.FromResult(response);
             }
             else
             {
-                // Proxy mode: forward request to backend
+                // Proxy mode: forward request to backend asynchronously
                 var headers = CreateProxyHeaders(context.RequestHeaders);
-                var response = _protoClient.Talk(request, headers);
-                return Task.FromResult(response);
+                return await _protoClient.TalkAsync(request, headers, cancellationToken: context.CancellationToken);
             }
         }
 
@@ -71,7 +89,7 @@ namespace HelloServer
             IServerStreamWriter<TalkResponse> responseStream, ServerCallContext context)
         {
             _log.Info($"TalkOneAnswerMore REQUEST: data={request.Data}, meta={request.Meta}");
-            _rpcCallsCounter.Add(1);
+            RecordRpcCall("TalkOneAnswerMore");
 
             var headers = LogHeaders(context);
 
@@ -86,19 +104,19 @@ namespace HelloServer
                         Status = 200,
                         Results = { BuildResult(data) }
                     };
-                    await responseStream.WriteAsync(response);
+                    await responseStream.WriteAsync(response, context.CancellationToken);
                 }
             }
             else
             {
                 // Proxy mode: forward stream to backend
                 headers = CreateProxyHeaders(headers);
-                using var call = _protoClient.TalkOneAnswerMore(request, headers);
+                using var call = _protoClient.TalkOneAnswerMore(request, headers, cancellationToken: context.CancellationToken);
                 var nextStream = call.ResponseStream;
-                while (await nextStream.MoveNext())
+                while (await nextStream.MoveNext(context.CancellationToken))
                 {
                     var talkResponse = nextStream.Current;
-                    await responseStream.WriteAsync(talkResponse);
+                    await responseStream.WriteAsync(talkResponse, context.CancellationToken);
                 }
             }
         }
@@ -112,7 +130,7 @@ namespace HelloServer
         public override async Task<TalkResponse> TalkMoreAnswerOne(IAsyncStreamReader<TalkRequest> requestStream,
             ServerCallContext context)
         {
-            _rpcCallsCounter.Add(1);
+            RecordRpcCall("TalkMoreAnswerOne");
             if (_protoClient == null)
             {
                 // Direct mode: aggregate requests locally
@@ -122,7 +140,7 @@ namespace HelloServer
                 };
 
                 var stopwatch = Stopwatch.StartNew();
-                while (await requestStream.MoveNext())
+                while (await requestStream.MoveNext(context.CancellationToken))
                 {
                     var request = requestStream.Current;
                     _log.Info($"TalkMoreAnswerOne REQUEST: data={request.Data}, meta={request.Meta}");
@@ -138,14 +156,14 @@ namespace HelloServer
             {
                 // Proxy mode: forward stream to backend
                 var headers = CreateProxyHeaders(context.RequestHeaders);
-                using var call = _protoClient.TalkMoreAnswerOne(headers);
+                using var call = _protoClient.TalkMoreAnswerOne(headers, cancellationToken: context.CancellationToken);
                 var stopwatch = Stopwatch.StartNew();
 
-                while (await requestStream.MoveNext())
+                while (await requestStream.MoveNext(context.CancellationToken))
                 {
                     var request = requestStream.Current;
                     _log.Info($"TalkMoreAnswerOne REQUEST: data={request.Data}, meta={request.Meta}");
-                    await call.RequestStream.WriteAsync(request);
+                    await call.RequestStream.WriteAsync(request, context.CancellationToken);
                 }
 
                 await call.RequestStream.CompleteAsync();
@@ -167,11 +185,11 @@ namespace HelloServer
             IServerStreamWriter<TalkResponse> responseStream,
             ServerCallContext context)
         {
-            _rpcCallsCounter.Add(1);
+            RecordRpcCall("TalkBidirectional");
             if (_protoClient == null)
             {
                 // Direct mode: process requests and send responses
-                while (await requestStream.MoveNext())
+                while (await requestStream.MoveNext(context.CancellationToken))
                 {
                     var request = requestStream.Current;
                     _log.Info($"TalkBidirectional REQUEST: data={request.Data}, meta={request.Meta}");
@@ -182,7 +200,7 @@ namespace HelloServer
                         Results = { BuildResult(request.Data) }
                     };
 
-                    await responseStream.WriteAsync(response);
+                    await responseStream.WriteAsync(response, context.CancellationToken);
                 }
 
                 LogHeaders(context);
@@ -191,28 +209,47 @@ namespace HelloServer
             {
                 // Proxy mode: forward bidirectional stream to backend
                 var headers = CreateProxyHeaders(context.RequestHeaders);
-                using var call = _protoClient.TalkBidirectional(headers);
+                using var call = _protoClient.TalkBidirectional(headers, cancellationToken: context.CancellationToken);
 
                 // Start receiving responses in a separate task
                 var responseReaderTask = Task.Run(async () =>
                 {
-                    while (await call.ResponseStream.MoveNext())
+                    while (await call.ResponseStream.MoveNext(context.CancellationToken))
                     {
                         var talkResponse = call.ResponseStream.Current;
-                        await responseStream.WriteAsync(talkResponse);
+                        await responseStream.WriteAsync(talkResponse, context.CancellationToken);
                     }
-                });
+                }, context.CancellationToken);
 
-                // Forward all requests
-                while (await requestStream.MoveNext())
+                Exception? writeException = null;
+                try
                 {
-                    var request = requestStream.Current;
-                    _log.Info($"TalkBidirectional REQUEST: data={request.Data}, meta={request.Meta}");
-                    await call.RequestStream.WriteAsync(request);
-                }
+                    // Forward all requests
+                    while (await requestStream.MoveNext(context.CancellationToken))
+                    {
+                        var request = requestStream.Current;
+                        _log.Info($"TalkBidirectional REQUEST: data={request.Data}, meta={request.Meta}");
+                        await call.RequestStream.WriteAsync(request, context.CancellationToken);
+                    }
 
-                await call.RequestStream.CompleteAsync();
-                await responseReaderTask;
+                    await call.RequestStream.CompleteAsync();
+                }
+                catch (Exception ex)
+                {
+                    writeException = ex;
+                    throw;
+                }
+                finally
+                {
+                    try
+                    {
+                        await responseReaderTask;
+                    }
+                    catch when (writeException != null)
+                    {
+                        // Preserve the primary request-forwarding exception
+                    }
+                }
             }
         }
 
@@ -268,11 +305,14 @@ namespace HelloServer
         /// <returns>A new Metadata object with proxy headers</returns>
         private Metadata CreateProxyHeaders(Metadata originalHeaders)
         {
-            // Create a new metadata object with all original headers
+            // Forward only whitelisted tracing headers
             var headers = new Metadata();
             foreach (var header in originalHeaders)
             {
-                headers.Add(header);
+                if (TracingHeaders.Contains(header.Key))
+                {
+                    headers.Add(header);
+                }
             }
 
             // Add proxy identification headers

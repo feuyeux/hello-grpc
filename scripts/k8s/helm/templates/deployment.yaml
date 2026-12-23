@@ -25,12 +25,35 @@ spec:
       containers:
         - name: grpc-server-deploy
           image: {{ $cfg.image }}
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: {{ $.Values.port }}
               name: grpc-port
           env:
             - name: GRPC_SERVER_PORT
               value: "{{ $.Values.port }}"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            grpc:
+              port: {{ $.Values.port }}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            grpc:
+              port: {{ $.Values.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
 {{- end }}
 {{- end }}

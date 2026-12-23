@@ -19,20 +19,12 @@ const { invoke } = window.__TAURI__ ? window.__TAURI__.core : { invoke: () => Pr
 // Utility Functions
 // ============================================================================
 
-/// Generate random ID for request tracking (matches Flutter's Utils.randomId)
+/// Generate random language index (matches Flutter's Utils.randomId)
 /// 
-/// Creates a random alphanumeric string of specified length for use in
-/// gRPC request metadata and stream identification.
-/// 
-/// @param {number} length - Length of the random string to generate
-/// @returns {string} Random alphanumeric string
-function generateRandomId(length) {
-    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let result = '';
-    for (let i = 0; i < length; i++) {
-        result += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return result;
+/// @param {number} max - Exclusive upper bound (default 5 -> "0".."4")
+/// @returns {string} Numeric language index string
+function generateRandomId(max = 5) {
+    return Math.floor(Math.random() * max).toString();
 }
 
 /// Get local IP address with fallback to localhost
@@ -114,7 +106,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Application state
     let webMode = isWebMode();
-    let streamResponses = [];
+    let isRunning = false;
+    const activeStreams = new Map();
 
     // Initialize with local IP or fallback to localhost
     const localIP = webMode ? 'localhost' : await getLocalIP();
@@ -132,14 +125,65 @@ document.addEventListener('DOMContentLoaded', async function () {
     if (!webMode) {
         try {
             await window.__TAURI__.event.listen('streaming-response', (event) => {
-                streamResponses.push(event.payload.response);
+                const { stream_id, response } = event.payload || {};
+                const entry = activeStreams.get(stream_id);
+                if (entry) {
+                    entry.responses.push(response);
+                }
+            });
+            await window.__TAURI__.event.listen('streaming-complete', (event) => {
+                const { stream_id } = event.payload || {};
+                const entry = activeStreams.get(stream_id);
+                if (entry) {
+                    activeStreams.delete(stream_id);
+                    entry.resolve(entry.responses);
+                }
             });
             await window.__TAURI__.event.listen('streaming-error', (event) => {
-                addResultCard(`Error: ${event.payload.error}`, 'error');
+                const { stream_id, error } = event.payload || {};
+                const entry = activeStreams.get(stream_id);
+                if (entry) {
+                    activeStreams.delete(stream_id);
+                    entry.reject(new Error(error));
+                } else {
+                    addResultCard(`Error: ${error}`, 'error');
+                }
             });
         } catch (error) {
             console.log('Failed to set up streaming listeners:', error);
         }
+    }
+
+    function runStreamRpc(streamId, invokeFn, timeoutMs = 15000) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                const entry = activeStreams.get(streamId);
+                if (entry) {
+                    activeStreams.delete(streamId);
+                    resolve(entry.responses);
+                }
+            }, timeoutMs);
+
+            activeStreams.set(streamId, {
+                responses: [],
+                resolve: (responses) => {
+                    clearTimeout(timer);
+                    resolve(responses);
+                },
+                reject: (err) => {
+                    clearTimeout(timer);
+                    reject(err);
+                }
+            });
+
+            Promise.resolve()
+                .then(invokeFn)
+                .catch((err) => {
+                    clearTimeout(timer);
+                    activeStreams.delete(streamId);
+                    reject(err);
+                });
+        });
     }
 
     // ========================================================================
@@ -165,13 +209,18 @@ document.addEventListener('DOMContentLoaded', async function () {
     /// Simplified execution that automatically uses the appropriate mode
     /// based on platform detection, matching Flutter's behavior.
     askBtn.addEventListener('click', async function () {
+        if (isRunning) {
+            return;
+        }
+        isRunning = true;
+        askBtn.disabled = true;
+
         // Extract configuration
         const host = hostInput.value || 'localhost';
-        const port = parseInt(portInput.value) || 9996;
+        const port = parseInt(portInput.value, 10) || 9996;
 
         // Clear previous results and initialize state
         resultsContainer.innerHTML = '';
-        streamResponses = [];
 
         // Add session header with timestamp (Flutter-compatible format)
         addResultCard(`host:${host},port:${port}`, 'status-host');
@@ -195,6 +244,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             console.error('Error:', error);
             addResultCard(`Error: ${error}`, 'error');
             addResultCard('====END====', 'status-end');
+        } finally {
+            isRunning = false;
+            askBtn.disabled = false;
         }
     });
 
@@ -297,23 +349,21 @@ document.addEventListener('DOMContentLoaded', async function () {
             meta: "TAURI"
         };
 
-        streamResponses = [];
-        await invoke('server_streaming_rpc', {
-            request: serverStreamRequest,
-            streamId: 'server-stream-' + Date.now()
-        });
-
-        // Wait for responses
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        const serverStreamId = 'server-stream-' + Date.now();
+        const serverResponses = await runStreamRpc(serverStreamId, () =>
+            invoke('server_streaming_rpc', {
+                request: serverStreamRequest,
+                streamId: serverStreamId
+            })
+        );
 
         // Display all server streaming responses
-        for (const response of streamResponses) {
+        for (const response of serverResponses) {
             addResultCard('Server Streaming', 'status-request');
             addResultCard(formatGrpcResponse(response), 'default');
         }
 
         // 3. TalkMoreAnswerOne (Client Streaming) - match Flutter's talkMoreAnswerOne()
-        streamResponses = [];
         const clientRequests = [];
         for (let i = 0; i < 3; i++) {
             clientRequests.push({
@@ -322,22 +372,21 @@ document.addEventListener('DOMContentLoaded', async function () {
             });
         }
 
-        await invoke('client_streaming_rpc', {
-            requests: clientRequests,
-            streamId: 'client-stream-' + Date.now()
-        });
-
-        // Wait for response
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        const clientStreamId = 'client-stream-' + Date.now();
+        const clientResponses = await runStreamRpc(clientStreamId, () =>
+            invoke('client_streaming_rpc', {
+                requests: clientRequests,
+                streamId: clientStreamId
+            })
+        );
 
         // Display client streaming response
-        if (streamResponses.length > 0) {
+        if (clientResponses.length > 0) {
             addResultCard('Client Streaming', 'status-request');
-            addResultCard(formatGrpcResponse(streamResponses[streamResponses.length - 1]), 'default');
+            addResultCard(formatGrpcResponse(clientResponses[clientResponses.length - 1]), 'default');
         }
 
         // 4. TalkBidirectional (Bidirectional Streaming) - match Flutter's talkBidirectional()
-        streamResponses = [];
         const bidirectionalRequests = [];
         for (let i = 0; i < 3; i++) {
             bidirectionalRequests.push({
@@ -346,16 +395,16 @@ document.addEventListener('DOMContentLoaded', async function () {
             });
         }
 
-        await invoke('bidirectional_streaming_rpc', {
-            requests: bidirectionalRequests,
-            streamId: 'bidirectional-stream-' + Date.now()
-        });
-
-        // Wait for responses
-        await new Promise(resolve => setTimeout(resolve, 2000));
+        const bidirectionalStreamId = 'bidirectional-stream-' + Date.now();
+        const bidirectionalResponses = await runStreamRpc(bidirectionalStreamId, () =>
+            invoke('bidirectional_streaming_rpc', {
+                requests: bidirectionalRequests,
+                streamId: bidirectionalStreamId
+            })
+        );
 
         // Display all bidirectional streaming responses
-        for (const response of streamResponses) {
+        for (const response of bidirectionalResponses) {
             addResultCard('Bidirectional Streaming', 'status-request');
             addResultCard(formatGrpcResponse(response), 'default');
         }
@@ -368,57 +417,34 @@ document.addEventListener('DOMContentLoaded', async function () {
             return response;
         }
 
-        const lines = [];
-        lines.push('status: 200');
-        lines.push('results: {');
+        const status = response && response.status !== undefined ? response.status : 'unknown';
+        const lines = [`status: ${status}`];
 
-        // Helper function to format nested objects
-        function formatValue(key, value, indent = '') {
-            const lines = [];
-
-            if (typeof value === 'object' && value !== null) {
-                if (Array.isArray(value)) {
-                    // Handle arrays - extract first object if exists
-                    if (value.length > 0 && typeof value[0] === 'object') {
-                        const obj = value[0];
-                        Object.entries(obj).forEach(([subKey, subValue]) => {
-                            if (typeof subValue === 'object' && subValue !== null) {
-                                // Nested object - format each field
-                                Object.entries(subValue).forEach(([nestedKey, nestedValue]) => {
-                                    lines.push(`${indent}kv: {${nestedKey} : ${nestedValue}}`);
-                                });
-                            } else {
-                                lines.push(`${indent}kv: {${subKey} : ${subValue}}`);
-                            }
+        const results = Array.isArray(response?.results) ? response.results : [];
+        if (results.length > 0) {
+            results.forEach((item) => {
+                lines.push('results: {');
+                if (item && typeof item === 'object') {
+                    if (item.id !== undefined) {
+                        lines.push(`  id: ${item.id}`);
+                    }
+                    if (item.type !== undefined) {
+                        lines.push(`  type: ${item.type}`);
+                    }
+                    if (item.kv && typeof item.kv === 'object') {
+                        Object.entries(item.kv).forEach(([k, v]) => {
+                            lines.push(`  kv: {${k} : ${v}}`);
                         });
                     }
                 } else {
-                    // Handle objects - format each field
-                    Object.entries(value).forEach(([subKey, subValue]) => {
-                        lines.push(`${indent}kv: {${subKey} : ${subValue}}`);
-                    });
+                    lines.push(`  ${item}`);
                 }
-            } else {
-                lines.push(`${indent}kv: {${key} : ${value}}`);
-            }
-
-            return lines;
+                lines.push('}');
+            });
+        } else {
+            lines.push('results: []');
         }
 
-        // Add id field first if it exists
-        if (response.id) {
-            lines.push(`id: ${response.id}`);
-        }
-
-        // Add kv entries for all other fields
-        Object.entries(response).forEach(([key, value]) => {
-            if (key !== 'id') {
-                const formattedLines = formatValue(key, value);
-                lines.push(...formattedLines);
-            }
-        });
-
-        lines.push('}');
         return lines.join('\n');
     }
 

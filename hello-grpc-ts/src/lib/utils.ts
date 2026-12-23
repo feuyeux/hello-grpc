@@ -31,33 +31,19 @@ export function buildLinkRequests(): TalkRequest[] {
 
 export function getVersion(): string {
     try {
-        // Try different approaches to find package.json
-        let packagePath;
+        // Resolve package.json relative to __dirname (src/lib or dist/lib) and cwd
+        const candidates = [
+            path.resolve(__dirname, '../../package.json'),
+            path.resolve(__dirname, '../package.json'),
+            path.resolve(process.cwd(), 'package.json')
+        ];
 
-        // Approach 1: Relative to __dirname (common folder)
-        packagePath = path.resolve(__dirname, '../package.json');
-        if (fs.existsSync(packagePath)) {
-            const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-            if (packageJson?.dependencies?.['@grpc/grpc-js']) {
-                return `grpc.js-version=${packageJson.dependencies['@grpc/grpc-js']}`;
-            }
-        }
-
-        // Approach 2: Use process.cwd() (current working directory)
-        packagePath = path.resolve(process.cwd(), 'package.json');
-        if (fs.existsSync(packagePath)) {
-            const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-            if (packageJson?.dependencies?.['@grpc/grpc-js']) {
-                return `grpc.js-version=${packageJson.dependencies['@grpc/grpc-js']}`;
-            }
-        }
-
-        // Approach 3: Try absolute path
-        packagePath = '/Users/han/coding/hello-grpc/hello-grpc-ts/package.json';
-        if (fs.existsSync(packagePath)) {
-            const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
-            if (packageJson?.dependencies?.['@grpc/grpc-js']) {
-                return `grpc.js-version=${packageJson.dependencies['@grpc/grpc-js']}`;
+        for (const packagePath of candidates) {
+            if (fs.existsSync(packagePath)) {
+                const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+                if (packageJson?.dependencies?.['@grpc/grpc-js']) {
+                    return `grpc.js-version=${packageJson.dependencies['@grpc/grpc-js']}`;
+                }
             }
         }
     } catch (error) {

@@ -62,20 +62,22 @@ fi
 
 # Check if proto generation is needed
 PROTO_PATH="../proto/landing.proto"
-PROTO_OUTPUT_DIR="./src/Generated"
-PROTO_PHP_FILE="$PROTO_OUTPUT_DIR/Landing.php"
+PROTO_MSG_DIR="./common/msg"
+PROTO_SVC_DIR="./common/svc"
+PROTO_PHP_FILE="$PROTO_MSG_DIR/Hello/TalkRequest.php"
 
-# Check if proto directory exists, if not create it
-ensure_dir "$PROTO_OUTPUT_DIR"
+# Check if proto directories exist, if not create them
+ensure_dir "$PROTO_MSG_DIR"
+ensure_dir "$PROTO_SVC_DIR"
 
 # Check if proto files need to be regenerated
 if proto_needs_regen "$PROTO_PATH" "$PROTO_PHP_FILE"; then
     log_build "Generating PHP protobuf code..."
-    protoc --php_out="$PROTO_OUTPUT_DIR" -I../proto ../proto/landing.proto
+    protoc --php_out="$PROTO_MSG_DIR" -I../proto ../proto/landing.proto
     
     # Generate PHP gRPC stubs
     if command -v protoc-gen-php-grpc &> /dev/null; then
-        protoc --php-grpc_out="$PROTO_OUTPUT_DIR" -I../proto ../proto/landing.proto
+        protoc --php-grpc_out="$PROTO_SVC_DIR" -I../proto ../proto/landing.proto
     else
         log_warning "protoc-gen-php-grpc not found. PHP gRPC stubs will not be generated."
     fi

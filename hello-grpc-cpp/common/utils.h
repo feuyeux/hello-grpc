@@ -6,6 +6,7 @@
 #ifndef HELLO_GRPC_UTILS_H
 #define HELLO_GRPC_UTILS_H
 
+#include <cstdint>
 #include <list>
 #include <string>
 
@@ -60,10 +61,10 @@ public:
   static int random(int n);
 
   /**
-   * @brief Gets current timestamp in nanoseconds
-   * @return Current timestamp
+   * @brief Gets current timestamp in epoch milliseconds
+   * @return Current timestamp in milliseconds
    */
-  static long now();
+  static int64_t now();
 
   /**
    * @brief Gets the server host from environment or default

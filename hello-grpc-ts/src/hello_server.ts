@@ -1,6 +1,5 @@
 import * as grpc from '@grpc/grpc-js'
 import * as protoLoader from '@grpc/proto-loader'
-import { ReflectionService } from '@grpc/reflection'
 import { sendUnaryData } from '@grpc/grpc-js/build/src/server-call'
 import { ILandingServiceServer, LandingServiceService } from "./proto/landing_grpc_pb"
 import { ResultType, TalkRequest, TalkResponse, TalkResult } from "./proto/landing_pb"
@@ -9,13 +8,10 @@ import { ans, getVersion, hellos } from "./lib/utils"
 import { createClient, getServerPort, logger } from "./lib/conn"
 import { isEtcdDiscovery, registerToEtcd } from "./lib/etcd_discovery"
 import { toGrpcError } from "./lib/error_mapper"
-import { createServerCredentials, testTlsCertificates } from "./lib/tls"
+import { createServerCredentials } from "./lib/tls"
 import { otelEnabled, initOtel, getCounter } from "./lib/otel"
 import { withLogging } from "./lib/interceptor"
 import { parseDataIndex } from "./lib/validation"
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { HealthImplementation } = require('grpc-health-check')
-const HEALTH_STATUS_SERVING = 1
 
 // Initialize OpenTelemetry when GRPC_HELLO_OTEL=Y. The instrumentation
 // patches @grpc/grpc-js's Server constructor globally, so initOtel
@@ -190,7 +186,7 @@ function extractTracingHeaders(methodName: string, headers: { [key: string]: grp
  * Implementation of the Landing Service
  * Handles all RPC methods defined in the proto file
  */
-class HelloServer implements ILandingServiceServer {
+export class HelloServer implements ILandingServiceServer {
     // Define the index signature to only include public methods that should be gRPC handlers
     [key: string]: any;
 
@@ -203,20 +199,10 @@ class HelloServer implements ILandingServiceServer {
     TalkMoreAnswerOne = this.talkMoreAnswerOne.bind(this)
     TalkBidirectional = this.talkBidirectional.bind(this)
 
-    constructor() {
-        // Check if we should operate in proxy mode
-        if (this.hasBackend()) {
+    constructor(backendClient: any = null) {
+        this.backendClient = backendClient
+        if (this.backendClient) {
             logger.info("Starting server in proxy mode")
-            createClient()
-                .then(client => {
-                    this.backendClient = client
-                    logger.info("Created backend client for proxying requests")
-                })
-                .catch(error => {
-                    logger.error("Failed to create backend client: %s",
-                        error instanceof Error ? error.message : String(error))
-                    logger.info("Server will operate in non-proxy mode despite backend configuration")
-                })
         } else {
             logger.info("Starting server in standalone mode")
         }
@@ -227,9 +213,9 @@ class HelloServer implements ILandingServiceServer {
      * 
      * @returns {boolean} True if backend is configured, false otherwise
      */
-    private hasBackend(): boolean {
+    static hasBackend(): boolean {
         const backend = process.env.GRPC_HELLO_BACKEND
-        return typeof backend !== 'undefined' && backend !== null
+        return Boolean(backend && backend.trim())
     }
 
     /**
@@ -338,13 +324,20 @@ class HelloServer implements ILandingServiceServer {
             const backendMetadata = prepareMetadata(call.metadata)
 
             try {
+                let completed = false
+                const finish = (err: grpc.ServiceError | null, res: TalkResponse | null): void => {
+                    if (completed) return
+                    completed = true
+                    callback(err, res)
+                }
+
                 // Get backend stream
                 const backendStream = this.backendClient.talkMoreAnswerOne(backendMetadata, (err: grpc.ServiceError | null, response: TalkResponse) => {
                     if (err) {
                         logger.error("TalkMoreAnswerOne ERROR from backend: %s", err.message)
                         // Propagate the backend's real gRPC status instead of
                         // masking the failure with a fabricated local response.
-                        callback(toGrpcError(err), null)
+                        finish(toGrpcError(err), null)
                     } else {
                         logger.info("TalkMoreAnswerOne RESPONSE from backend: status=%d, resultsCount=%d",
                             response.getStatus(),
@@ -352,8 +345,13 @@ class HelloServer implements ILandingServiceServer {
                         )
                         logger.info("TalkMoreAnswerOne COMPLETION TIME: %s", new Date().toISOString())
                         logger.info("============================")
-                        callback(null, response)
+                        finish(null, response)
                     }
+                })
+
+                backendStream.on('error', (err: Error) => {
+                    logger.error("TalkMoreAnswerOne stream ERROR from backend: %s", err.message)
+                    finish(toGrpcError(err), null)
                 })
 
                 // Forward client requests to backend
@@ -369,9 +367,14 @@ class HelloServer implements ILandingServiceServer {
                     backendStream.end()
                 })
 
+                call.on('cancelled', () => {
+                    logger.info("TalkMoreAnswerOne client cancelled, cancelling backend stream")
+                    backendStream.cancel()
+                })
+
                 call.on('error', (e: Error) => {
                     logger.error("TalkMoreAnswerOne CLIENT ERROR: %s", e.message)
-                    backendStream.end()
+                    backendStream.cancel()
                 })
             } catch (error) {
                 logger.error("Failed to create backend stream: %s",
@@ -524,6 +527,11 @@ class HelloServer implements ILandingServiceServer {
                     // masking the failure with fabricated local responses.
                     call.emit('error', toGrpcError(err))
                 })
+
+                call.on('cancelled', () => {
+                    logger.info("TalkOneAnswerMore client cancelled, cancelling backend stream")
+                    backendStream.cancel()
+                })
             } catch (error) {
                 logger.error("Failed to create backend stream: %s",
                     error instanceof Error ? error.message : String(error))
@@ -638,9 +646,14 @@ class HelloServer implements ILandingServiceServer {
                     backendStream.end()
                 })
 
+                call.on('cancelled', () => {
+                    logger.info("TalkBidirectional client cancelled, cancelling backend stream")
+                    backendStream.cancel()
+                })
+
                 call.on('error', (error: Error) => {
                     logger.error("TalkBidirectional CLIENT ERROR: %s", error.message)
-                    backendStream.end()
+                    backendStream.cancel()
                 })
             } catch (error) {
                 logger.error("Failed to create backend stream: %s",
@@ -722,6 +735,13 @@ class HelloServer implements ILandingServiceServer {
  */
 async function startServer(): Promise<void> {
     try {
+        // Initialize backend client before registering/binding the server
+        let backendClient: any = null
+        if (HelloServer.hasBackend()) {
+            backendClient = await createClient()
+            logger.info("Created backend client for proxying requests")
+        }
+
         // Register with etcd if discovery is enabled
         if (isEtcdDiscovery()) {
             const host = process.env.GRPC_SERVER || 'localhost'
@@ -736,18 +756,32 @@ async function startServer(): Promise<void> {
         // C5 — Middleware/Interceptor: wrap service impl with logging middleware
         server.addService(
             LandingServiceService as unknown as grpc.ServiceDefinition<grpc.UntypedServiceImplementation>,
-            withLogging(new HelloServer())
+            withLogging(new HelloServer(backendClient))
         )
 
-        // B7 — Health Check
-        const statusMap = {
-            '': HEALTH_STATUS_SERVING
+        // B7 — Health Check (grpc-health-check@2.x expects string status values)
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { HealthImplementation } = require('grpc-health-check')
+            const statusMap = {
+                '': 'SERVING'
+            }
+            const healthImpl = new HealthImplementation(statusMap)
+            healthImpl.addToServer(server)
+        } catch (err) {
+            logger.warn("gRPC Health Check unavailable: %s",
+                err instanceof Error ? err.message : String(err))
         }
-        const healthImpl = new HealthImplementation(statusMap)
-        healthImpl.addToServer(server)
 
         // C4 — gRPC Server Reflection
-        new ReflectionService(loadLandingPackageDefinition()).addToServer(server)
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-var-requires
+            const { ReflectionService } = require('@grpc/reflection')
+            new ReflectionService(loadLandingPackageDefinition()).addToServer(server)
+        } catch (err) {
+            logger.warn("gRPC Server Reflection unavailable: %s",
+                err instanceof Error ? err.message : String(err))
+        }
 
         // Get the port for the server
         const serverPort = getServerPort();
@@ -780,12 +814,7 @@ async function startServer(): Promise<void> {
  */
 function startSecureServer(server: grpc.Server, serverAddress: string): void {
     try {
-        // Test TLS certificates before creating credentials
-        if (!testTlsCertificates(true)) {
-            throw new Error("TLS certificate test failed");
-        }
-
-        // Create TLS credentials
+        // Create TLS credentials (validates and loads certificates once)
         const credentials = createServerCredentials();
         logger.info("TLS credentials created successfully");
 
@@ -904,22 +933,24 @@ function gracefulShutdown(server: grpc.Server): void {
     })
 }
 
-// Set up global error handlers
-process.on('uncaughtException', (error) => {
-    logger.error('Uncaught Exception: %s', error.message)
-    console.error('Uncaught Exception:', error)
-    process.exit(1)
-})
+// Start the server when executed directly
+if (require.main === module) {
+    // Set up global error handlers
+    process.on('uncaughtException', (error) => {
+        logger.error('Uncaught Exception: %s', error.message)
+        console.error('Uncaught Exception:', error)
+        process.exit(1)
+    })
 
-process.on('unhandledRejection', (reason, promise) => {
-    logger.error('Unhandled Promise Rejection: %s', reason)
-    console.error('Unhandled Promise Rejection:', reason)
-    process.exit(1)
-})
+    process.on('unhandledRejection', (reason) => {
+        logger.error('Unhandled Promise Rejection: %s', reason)
+        console.error('Unhandled Promise Rejection:', reason)
+        process.exit(1)
+    })
 
-// Start the server
-startServer().catch(error => {
-    logger.error("Failed to start server: %s",
-        error instanceof Error ? error.message : String(error))
-    process.exit(1)
-})
+    startServer().catch(error => {
+        logger.error("Failed to start server: %s",
+            error instanceof Error ? error.message : String(error))
+        process.exit(1)
+    })
+}

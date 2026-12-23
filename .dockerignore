@@ -81,3 +81,7 @@ hello-grpc-cpp/.bazelrc.user
 # Docker build logs (created by build_image.sh)
 docker/build_logs
 docker/smoke_logs
+
+# Local toolchain archives
+*.tar.gz
+*.zip

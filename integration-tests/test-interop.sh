@@ -31,13 +31,13 @@ image_name() {
 failures=0
 for server in "${server_list[@]}"; do
   docker rm -f grpc_interop_server >/dev/null 2>&1 || true
-  docker run -d --rm --name grpc_interop_server -p 9996:9996 "$(image_name "$server" server)" >/dev/null
-
   ready=0
-  for _ in $(seq 1 30); do
-    if (echo >/dev/tcp/127.0.0.1/9996) 2>/dev/null; then ready=1; break; fi
-    sleep 1
-  done
+  if docker run -d --rm --name grpc_interop_server -p 9996:9996 "$(image_name "$server" server)" >/dev/null; then
+    for _ in $(seq 1 30); do
+      if (echo >/dev/tcp/127.0.0.1/9996) 2>/dev/null; then ready=1; break; fi
+      sleep 1
+    done
+  fi
 
   for client in "${client_list[@]}"; do
     status=failed
@@ -46,7 +46,8 @@ for server in "${server_list[@]}"; do
       --add-host=host.docker.internal:host-gateway \
       -e GRPC_SERVER=host.docker.internal \
       "$(image_name "$client" client)" >"$log_file" 2>&1; then
-      if ! grep -qiE 'fatal|panic|unhandled|connection refused|deadline exceeded' "$log_file"; then
+      if grep -qiE 'TalkBidirectional|TalkMoreAnswerOne|TalkOneAnswerMore|status[:=] ?200|results[:[]|Hello|Bonjour|Hola|你好|こんにちは|Привет' "$log_file" \
+        && ! grep -qiE 'fatal|panic|unhandled|connection refused|deadline exceeded' "$log_file"; then
         status=passed
       fi
     fi
@@ -67,4 +68,7 @@ done
   echo ']}'
 } > "$OUTPUT"
 
-exit "$failures"
+if [[ $failures -gt 0 ]]; then
+  exit 1
+fi
+exit 0

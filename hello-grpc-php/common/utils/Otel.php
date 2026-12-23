@@ -34,6 +34,9 @@ final class Otel
 {
     public const ENV_ENABLED = 'GRPC_HELLO_OTEL';
 
+    /** Cached service name passed to initOtel(). */
+    private static string $serviceName = 'hello-grpc-php';
+
     /** Cached tracer provider to avoid double-init. */
     private static ?TracerProvider $tracerProvider = null;
 
@@ -57,11 +60,12 @@ final class Otel
      */
     public static function initOtel(string $serviceName): ?TracerProvider
     {
+        self::$serviceName = $serviceName;
         if (!self::enabled()) {
             return null;
         }
 
-        self::tracer();
+        self::tracer($serviceName);
         return self::$tracerProvider;
     }
 
@@ -85,7 +89,7 @@ final class Otel
     /**
      * Build (or return cached) Sdk TracerProvider and tracer.
      */
-    public static function tracer(): TracerInterface
+    public static function tracer(?string $serviceName = null): TracerInterface
     {
         if (self::$tracer !== null) {
             return self::$tracer;
@@ -97,6 +101,7 @@ final class Otel
             return \OpenTelemetry\API\Trace\NoopTracer::getInstance();
         }
 
+        $name = $serviceName ?? self::$serviceName;
         $endpoint = $_ENV['OTEL_EXPORTER_OTLP_ENDPOINT']
             ?? $_SERVER['OTEL_EXPORTER_OTLP_ENDPOINT']
             ?? 'http://localhost:4318';
@@ -109,7 +114,7 @@ final class Otel
 
         $resource = ResourceInfoFactory::defaultResource()->merge(
             ResourceInfo::create(Attributes::create([
-                'service.name' => 'hello-grpc-php',
+                'service.name' => $name,
             ]))
         );
 
@@ -118,7 +123,7 @@ final class Otel
             ->setResource($resource)
             ->build();
 
-        self::$tracer = self::$tracerProvider->getTracer('hello-grpc-php');
+        self::$tracer = self::$tracerProvider->getTracer($name);
         return self::$tracer;
     }
 

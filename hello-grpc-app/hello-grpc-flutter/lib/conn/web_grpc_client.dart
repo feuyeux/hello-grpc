@@ -4,20 +4,22 @@ import 'package:fixnum/fixnum.dart';
 import '../common/landing.pb.dart';
 
 class WebGrpcClient {
+  static const Duration _requestTimeout = Duration(seconds: 10);
   final String baseUrl;
 
-  WebGrpcClient(String host, int port)
-      : baseUrl = 'http://$host:9997'; // 连接到HTTP网关
+  WebGrpcClient(String host, int port) : baseUrl = 'http://$host:$port';
 
   Future<TalkResponse> talk(TalkRequest request) async {
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/talk'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'data': request.data,
-        'meta': request.meta,
-      }),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/talk'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'data': request.data,
+            'meta': request.meta,
+          }),
+        )
+        .timeout(_requestTimeout);
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -28,14 +30,16 @@ class WebGrpcClient {
   }
 
   Stream<TalkResponse> talkOneAnswerMore(TalkRequest request) async* {
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/talkOneAnswerMore'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({
-        'data': request.data,
-        'meta': request.meta,
-      }),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/talkOneAnswerMore'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'data': request.data,
+            'meta': request.meta,
+          }),
+        )
+        .timeout(_requestTimeout);
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -57,11 +61,13 @@ class WebGrpcClient {
       });
     }
 
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/talkMoreAnswerOne'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'requests': requestList}),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/talkMoreAnswerOne'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'requests': requestList}),
+        )
+        .timeout(_requestTimeout);
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
@@ -80,11 +86,13 @@ class WebGrpcClient {
       });
     }
 
-    final response = await http.post(
-      Uri.parse('$baseUrl/api/talkBidirectional'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'requests': requestList}),
-    );
+    final response = await http
+        .post(
+          Uri.parse('$baseUrl/api/talkBidirectional'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({'requests': requestList}),
+        )
+        .timeout(_requestTimeout);
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);

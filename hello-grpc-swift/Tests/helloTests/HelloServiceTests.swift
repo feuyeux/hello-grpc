@@ -78,6 +78,65 @@ struct HelloServiceTests {
             #expect(error.code == .invalidArgument)
         }
     }
+
+    @Test("HelloService.buildResult populates UUID, epoch milliseconds, and greeting")
+    func testBuildResultContract() throws {
+        let helloService = HelloService(backendConfig: nil, certBasePath: "")
+        let result = try helloService.buildResult(rid: "1")
+
+        #expect(result.type == .ok)
+        #expect(result.id > 1_700_000_000_000)
+        #expect(UUID(uuidString: result.kv["id"] ?? "") != nil)
+        #expect(result.kv["idx"] == "1")
+        #expect(result.kv["meta"] == "SWIFT")
+        #expect(result.kv["data"] == "Bonjour,Merci beaucoup")
+    }
+
+    @Test("HelloService.talkOneAnswerMore streams one response per comma-separated item")
+    func testTalkOneAnswerMoreLocalStreaming() async throws {
+        let helloService = HelloService(backendConfig: nil, certBasePath: "")
+        let descriptor = MethodDescriptor(
+            service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "hello.LandingService"),
+            method: "TalkOneAnswerMore"
+        )
+        let context = GRPCCore.ServerContext(
+            descriptor: descriptor,
+            remotePeer: "test-peer",
+            localPeer: "local-peer",
+            cancellation: GRPCCore.ServerContext.RPCCancellationHandle()
+        )
+
+        let streamingResponse = try await helloService.talkOneAnswerMore(
+            request: .init(metadata: [:], message: .with {
+                $0.data = "0,2,5"
+                $0.meta = "SWIFT"
+            }),
+            context: context
+        )
+
+        final class Collector: RPCWriterProtocol, @unchecked Sendable {
+            typealias Element = Hello_TalkResponse
+            var items: [Hello_TalkResponse] = []
+            func write(_ element: Hello_TalkResponse) async throws {
+                items.append(element)
+            }
+            func write(contentsOf elements: some Sequence<Hello_TalkResponse>) async throws {
+                items.append(contentsOf: elements)
+            }
+        }
+
+        let collector = Collector()
+        if case .accepted(let contents) = streamingResponse.accepted {
+            _ = try await contents.producer(RPCWriter(wrapping: collector))
+        } else {
+            Issue.record("Expected accepted streaming response")
+        }
+
+        #expect(collector.items.count == 3)
+        #expect(collector.items[0].results.first?.kv["data"] == "Hello,Thank you very much")
+        #expect(collector.items[1].results.first?.kv["data"] == "Hola,Muchas Gracias")
+        #expect(collector.items[2].results.first?.kv["data"] == "안녕하세요,대단히 감사합니다")
+    }
 }
 
 // Mock implementation of the backend client

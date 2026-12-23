@@ -4,8 +4,8 @@ import io.grpc.*
 import io.grpc.health.v1.HealthCheckResponse
 import io.grpc.netty.GrpcSslContexts
 import io.grpc.netty.NettyServerBuilder
-import io.grpc.protobuf.services.ProtoReflectionService
-import io.grpc.services.HealthStatusManager
+import io.grpc.protobuf.services.HealthStatusManager
+import io.grpc.protobuf.services.ProtoReflectionServiceV1
 import io.netty.handler.ssl.ClientAuth
 import io.netty.handler.ssl.SslContextBuilder
 import org.apache.logging.log4j.kotlin.logger
@@ -13,10 +13,9 @@ import org.feuyeux.grpc.conn.Connection
 import org.feuyeux.grpc.conn.EtcdDiscovery
 import kotlinx.coroutines.Job
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Paths
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
-import io.opentelemetry.api.OpenTelemetry
 
 /**
  * Certificate paths for TLS configuration
@@ -80,6 +79,7 @@ fun main() {
  */
 class ProtoServer {
     private val logger = logger()
+    private val healthStatusManager = HealthStatusManager()
     private val server: Server? by lazy { createServer() }
     private var etcdJob: Job? = null
 
@@ -124,8 +124,23 @@ class ProtoServer {
      * Stops the server gracefully.
      */
     private fun stop() {
+        healthStatusManager.setStatus("", HealthCheckResponse.ServingStatus.NOT_SERVING)
+        healthStatusManager.enterTerminalState()
         etcdJob?.cancel()
-        server?.shutdown()
+        server?.let { srv ->
+            srv.shutdown()
+            try {
+                if (!srv.awaitTermination(10, TimeUnit.SECONDS)) {
+                    logger.warn("Graceful shutdown timed out, forcing server stop")
+                    srv.shutdownNow()
+                }
+            } catch (e: InterruptedException) {
+                logger.warn("Server shutdown interrupted, forcing stop")
+                srv.shutdownNow()
+                Thread.currentThread().interrupt()
+            }
+        }
+        Otel.shutdown()
     }
 
     /**
@@ -168,7 +183,6 @@ class ProtoServer {
         val interceptedService = serverChain
 
         // B7 — Health check service
-        val healthStatusManager = HealthStatusManager()
         healthStatusManager.setStatus("", HealthCheckResponse.ServingStatus.SERVING)
 
         // Determine if secure mode is enabled
@@ -178,29 +192,7 @@ class ProtoServer {
         return if (secureMode != "Y") {
             // Create insecure server
             logger.info("Starting insecure gRPC server on port $serverPort [${getVersion()}]")
-
-            NettyServerBuilder.forPort(serverPort)
-                .addService(interceptedService)
-                // B7 — gRPC Health Check
-                .addService(healthStatusManager.healthService)
-                // C4 — gRPC Server Reflection
-                .addService(ProtoReflectionService.newInstance())
-                // Server-side HTTP/2 keepalive, mirroring the Go server settings.
-                .keepAliveTime(30, java.util.concurrent.TimeUnit.SECONDS)
-                .keepAliveTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                .permitKeepAliveTime(5, java.util.concurrent.TimeUnit.SECONDS)
-                .permitKeepAliveWithoutCalls(true)
-                .addTransportFilter(object : ServerTransportFilter() {
-                    override fun transportReady(attributes: Attributes): Attributes {
-                        logger.info("Connection established: ${attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)}")
-                        return attributes
-                    }
-
-                    override fun transportTerminated(attributes: Attributes) {
-                        logger.warn("Connection terminated: ${attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)}")
-                    }
-                })
-                .build()
+            createBaseServerBuilder(serverPort, interceptedService).build()
         } else {
             // Create secure server with TLS
             logger.info("Starting secure gRPC server with TLS on port $serverPort [${getVersion()}]")
@@ -209,42 +201,47 @@ class ProtoServer {
                 // Check if certificate files exist
                 validateCertificateFiles()
 
-                NettyServerBuilder.forPort(serverPort)
-                    .addService(interceptedService)
-                    // B7 — gRPC Health Check
-                    .addService(healthStatusManager.healthService)
-                    // C4 — gRPC Server Reflection
-                    .addService(ProtoReflectionService.newInstance())
-                    // Server-side HTTP/2 keepalive, mirroring the Go server settings.
-                    .keepAliveTime(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .keepAliveTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                    .permitKeepAliveTime(5, java.util.concurrent.TimeUnit.SECONDS)
-                    .permitKeepAliveWithoutCalls(true)
-                    .addTransportFilter(object : ServerTransportFilter() {
-                        override fun transportReady(attributes: Attributes): Attributes {
-                            logger.info("Connection established: ${attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)}")
-                            return attributes
-                        }
-
-                        override fun transportTerminated(attributes: Attributes) {
-                            logger.warn("Connection terminated: ${attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)}")
-                        }
-                    })
+                createBaseServerBuilder(serverPort, interceptedService)
                     .sslContext(buildSslContext()?.build())
                     .build()
             } catch (e: Exception) {
                 if (System.getenv("GRPC_HELLO_INSECURE_FALLBACK") == "Y") {
                     logger.error("TLS configuration failed: ${e.message}. GRPC_HELLO_INSECURE_FALLBACK=Y - falling back to insecure mode.")
                     // Explicitly sanctioned fallback to an insecure server
-                    ServerBuilder.forPort(serverPort)
-                        .addService(interceptedService)
-                        .build()
+                    createBaseServerBuilder(serverPort, interceptedService).build()
                 } else {
                     logger.error("TLS configuration failed: ${e.message}. Set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow an insecure server.")
                     throw e
                 }
             }
         }
+    }
+
+    private fun createBaseServerBuilder(
+        serverPort: Int,
+        interceptedService: ServerServiceDefinition
+    ): NettyServerBuilder {
+        return NettyServerBuilder.forPort(serverPort)
+            .addService(interceptedService)
+            // B7 — gRPC Health Check
+            .addService(healthStatusManager.healthService)
+            // C4 — gRPC Server Reflection
+            .addService(ProtoReflectionServiceV1.newInstance())
+            // Server-side HTTP/2 keepalive, mirroring the Go server settings.
+            .keepAliveTime(30, TimeUnit.SECONDS)
+            .keepAliveTimeout(5, TimeUnit.SECONDS)
+            .permitKeepAliveTime(5, TimeUnit.SECONDS)
+            .permitKeepAliveWithoutCalls(true)
+            .addTransportFilter(object : ServerTransportFilter() {
+                override fun transportReady(attributes: Attributes): Attributes {
+                    logger.info("Connection established: ${attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)}")
+                    return attributes
+                }
+
+                override fun transportTerminated(attributes: Attributes) {
+                    logger.warn("Connection terminated: ${attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR)}")
+                }
+            })
     }
 
     /**

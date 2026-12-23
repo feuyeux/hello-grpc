@@ -1,7 +1,7 @@
 # Hello gRPC Gateway - Makefile
 # Simplified dependency management and build operations
 
-.PHONY: help deps-check deps-update deps-report build test clean security vuln
+.PHONY: help proto deps-check deps-update deps-report build test clean security vuln
 
 # Default Go settings
 GO_VERSION := 1.23
@@ -62,6 +62,12 @@ deps-report: ## Generate detailed dependency report
 	@go list -m all | grep -v "$$(go list -m)" >> $(REPORTS_DIR)/deps_report.md
 	@echo "\`\`\`" >> $(REPORTS_DIR)/deps_report.md
 	@echo "$(GREEN)📄 Report saved to $(REPORTS_DIR)/deps_report.md$(NC)"
+
+proto: ## Generate Go protobuf and gRPC code from ../../proto/landing.proto
+	@echo "$(CYAN)🧬 Generating protobuf code...$(NC)"
+	@mkdir -p common/pb
+	@protoc --proto_path=../../proto --go_out=. --go-grpc_out=. ../../proto/landing.proto
+	@echo "$(GREEN)✅ Protobuf code generated in common/pb$(NC)"
 
 build: ## Build the gateway binary
 	@echo "$(CYAN)🔨 Building gateway...$(NC)"

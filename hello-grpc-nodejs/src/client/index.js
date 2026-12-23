@@ -13,7 +13,7 @@
 
 const grpc = require('@grpc/grpc-js');
 const { TalkRequest } = require('../proto/landing_pb');
-const { otelEnabled, initOtel } = require('../common/otel');
+const { otelEnabled, initOtel, shutdownOtel } = require('../common/otel');
 const conn = require('../common/connection');
 const utils = require('../common/utils');
 const errorMapper = require('../common/error_mapper');
@@ -63,40 +63,59 @@ async function main() {
     setupSignalHandling();
     logger.info(`Starting gRPC client [version: ${utils.getVersion()}]`);
 
-    // Retry logic for connection
-    for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
-        if (shutdownRequested) {
-            logger.info('Client shutting down, aborting connection attempts');
-            return;
-        }
+    let succeeded = false;
 
-        logger.info(`Connection attempt ${attempt}/${RETRY_ATTEMPTS}`);
-
-        try {
-            // getClient is async (it can resolve a backend address via etcd),
-            // so it must be awaited — otherwise `client` is a Promise and
-            // `client.talk(...)` blows up with "client.talk is not a function".
-            const client = await conn.getClient();
-
-            // Run all gRPC patterns
-            const success = await runGrpcCalls(client, REQUEST_DELAY_MS, ITERATION_COUNT);
-
-            if (success || shutdownRequested) {
-                break;
+    try {
+        // Retry logic for connection
+        for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
+            if (shutdownRequested) {
+                logger.info('Client shutting down, aborting connection attempts');
+                return;
             }
-        } catch (err) {
-            logger.error(`Connection attempt ${attempt} failed: ${err.message}`);
+
+            logger.info(`Connection attempt ${attempt}/${RETRY_ATTEMPTS}`);
+
+            let client = null;
+            try {
+                // getClient is async (it can resolve a backend address via etcd),
+                // so it must be awaited — otherwise `client` is a Promise and
+                // `client.talk(...)` blows up with "client.talk is not a function".
+                client = await conn.getClient();
+
+                // Run all gRPC patterns
+                const success = await runGrpcCalls(client, REQUEST_DELAY_MS, ITERATION_COUNT);
+
+                if (success) {
+                    succeeded = true;
+                    break;
+                }
+                if (shutdownRequested) {
+                    break;
+                }
+            } catch (err) {
+                logger.error(`Connection attempt ${attempt} failed: ${err.message}`);
+            } finally {
+                if (client) {
+                    client.close();
+                }
+            }
+
             if (attempt < RETRY_ATTEMPTS && !shutdownRequested) {
                 logger.info(`Retrying in ${RETRY_DELAY_SECONDS} seconds...`);
                 await sleep(RETRY_DELAY_SECONDS * 1000);
             }
         }
+    } finally {
+        await shutdownOtel();
     }
 
     if (shutdownRequested) {
         logger.info('Client execution was cancelled');
-    } else {
+    } else if (succeeded) {
         logger.info('Client execution completed successfully');
+    } else {
+        logger.error(`All ${RETRY_ATTEMPTS} connection attempts failed`);
+        process.exit(1);
     }
 }
 
@@ -169,7 +188,8 @@ function executeUnaryCall(client, request) {
         logger.info(`Sending unary request: data=${request.getData()}, meta=${request.getMeta()}`);
         const startTime = Date.now();
 
-        client.talk(request, metadata, (err, response) => {
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        client.talk(request, metadata, { deadline }, (err, response) => {
             const duration = Date.now() - startTime;
 
             if (err) {
@@ -200,7 +220,8 @@ function executeServerStreamingCall(client, request) {
         logger.info(`Starting server streaming with request: data=${request.getData()}, meta=${request.getMeta()}`);
         const startTime = Date.now();
 
-        const call = client.talkOneAnswerMore(request, metadata);
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        const call = client.talkOneAnswerMore(request, metadata, { deadline });
         let responseCount = 0;
 
         call.on('data', (response) => {
@@ -245,7 +266,23 @@ function executeClientStreamingCall(client, requests) {
         logger.info(`Starting client streaming with ${requests.length} requests`);
         const startTime = Date.now();
 
-        const call = client.talkMoreAnswerOne(metadata, (err, response) => {
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        let sendTimer = null;
+        let streamClosed = false;
+        let settled = false;
+
+        const cleanupTimer = () => {
+            streamClosed = true;
+            if (sendTimer !== null) {
+                clearTimeout(sendTimer);
+                sendTimer = null;
+            }
+        };
+
+        const call = client.talkMoreAnswerOne(metadata, { deadline }, (err, response) => {
+            cleanupTimer();
+            if (settled) return;
+            settled = true;
             const duration = Date.now() - startTime;
 
             if (err) {
@@ -258,6 +295,9 @@ function executeClientStreamingCall(client, requests) {
         });
 
         call.on('error', (err) => {
+            cleanupTimer();
+            if (settled) return;
+            settled = true;
             errorMapper.logError(err, requestId, 'TalkMoreAnswerOne');
             reject(err);
         });
@@ -265,17 +305,22 @@ function executeClientStreamingCall(client, requests) {
         // Send all requests
         let requestCount = 0;
         const sendNext = () => {
+            sendTimer = null;
+            if (streamClosed) {
+                return;
+            }
             if (requestCount < requests.length && !shutdownRequested) {
                 const request = requests[requestCount];
                 requestCount++;
                 logger.info(`Sending client streaming request #${requestCount}: data=${request.getData()}, meta=${request.getMeta()}`);
                 call.write(request);
 
-                setTimeout(sendNext, SEND_DELAY_MS);
+                sendTimer = setTimeout(sendNext, SEND_DELAY_MS);
             } else {
                 if (shutdownRequested) {
                     logger.info('Client streaming cancelled');
                 }
+                streamClosed = true;
                 call.end();
             }
         };
@@ -300,12 +345,24 @@ function executeBidirectionalStreamingCall(client, requests) {
         logger.info(`Starting bidirectional streaming with ${requests.length} requests`);
         const startTime = Date.now();
 
-        const call = client.talkBidirectional(metadata);
+        const deadline = new Date(Date.now() + REQUEST_TIMEOUT_SECONDS * 1000);
+        const call = client.talkBidirectional(metadata, { deadline });
         let responseCount = 0;
+        let sendTimer = null;
+        let streamClosed = false;
+
+        const cleanupTimer = () => {
+            streamClosed = true;
+            if (sendTimer !== null) {
+                clearTimeout(sendTimer);
+                sendTimer = null;
+            }
+        };
 
         call.on('data', (response) => {
             if (shutdownRequested) {
                 logger.info('Bidirectional streaming cancelled');
+                cleanupTimer();
                 call.cancel();
                 resolve();
                 return;
@@ -317,11 +374,13 @@ function executeBidirectionalStreamingCall(client, requests) {
         });
 
         call.on('error', (err) => {
+            cleanupTimer();
             errorMapper.logError(err, requestId, 'TalkBidirectional');
             reject(err);
         });
 
         call.on('end', () => {
+            cleanupTimer();
             const duration = Date.now() - startTime;
             logger.info(`Bidirectional streaming completed in ${duration}ms`);
             resolve();
@@ -330,17 +389,22 @@ function executeBidirectionalStreamingCall(client, requests) {
         // Send all requests
         let requestCount = 0;
         const sendNext = () => {
+            sendTimer = null;
+            if (streamClosed) {
+                return;
+            }
             if (requestCount < requests.length && !shutdownRequested) {
                 const request = requests[requestCount];
                 requestCount++;
                 logger.info(`Sending bidirectional streaming request #${requestCount}: data=${request.getData()}, meta=${request.getMeta()}`);
                 call.write(request);
 
-                setTimeout(sendNext, SEND_DELAY_MS);
+                sendTimer = setTimeout(sendNext, SEND_DELAY_MS);
             } else {
                 if (shutdownRequested) {
                     logger.info('Bidirectional streaming cancelled');
                 }
+                streamClosed = true;
                 call.end();
             }
         };

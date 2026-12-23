@@ -20,11 +20,6 @@ namespace Common
     public static class Connection
     {
         private static readonly ILog Log = LogManager.GetLogger(typeof(Connection));
-        private static readonly string CertBasePath = GetCertBasePath();
-        private static readonly string CertPath = Path.Combine(CertBasePath, "cert.pem");
-        private static readonly string CertKeyPath = Path.Combine(CertBasePath, "private.pkcs8.key");
-        private static readonly string CertChainPath = Path.Combine(CertBasePath, "full_chain.pem");
-        private static readonly string RootCertPath = Path.Combine(CertBasePath, "myssl_root.cer");
         private const string ServerName = "hello.grpc.io";
 
         private static string GetCertBasePath()
@@ -49,11 +44,6 @@ namespace Common
             {
                 return "/var/hello_grpc/client_certs";
             }
-        }
-
-        static Connection()
-        {
-            Log.Info($"Using certificate paths: Cert={CertPath}, CertKey={CertKeyPath}, CertChain={CertChainPath}, RootCert={RootCertPath}");
         }
 
         /// <summary>
@@ -114,9 +104,9 @@ namespace Common
             else
             {
                 var backPort = Environment.GetEnvironmentVariable("GRPC_HELLO_BACKEND_PORT");
-                var port = backPort ?? GetGrcServerPort();
+                var port = string.IsNullOrWhiteSpace(backPort) ? GetGrcServerPort() : backPort;
                 var backServer = Environment.GetEnvironmentVariable("GRPC_HELLO_BACKEND");
-                var connectTo = backServer ?? GetGrcServerHost();
+                var connectTo = string.IsNullOrWhiteSpace(backServer) ? GetGrcServerHost() : backServer;
                 endpoint = connectTo + ":" + port;
             }
 
@@ -126,45 +116,120 @@ namespace Common
             {
                 Log.Info($"Connect with TLS({endpoint})");
 
-                var handler = new SocketsHttpHandler
+                var certBasePath = GetCertBasePath();
+                var certPath = Path.Combine(certBasePath, "cert.pem");
+                var certKeyPath = Path.Combine(certBasePath, "private.pkcs8.key");
+                var rootCertPath = Path.Combine(certBasePath, "myssl_root.cer");
+                var serverName = Environment.GetEnvironmentVariable("TLS_SERVER_NAME");
+                if (string.IsNullOrWhiteSpace(serverName))
                 {
-                    SslOptions = new SslClientAuthenticationOptions
-                    {
-                        // In development environment, certificate validation can be disabled
-                        RemoteCertificateValidationCallback = (sender, certificate, chain, errors) => true,
-                    }
-                };
-                ConfigureKeepalive(handler);
-
-                // Add client certificate if available
-                if (File.Exists(CertPath) && File.Exists(CertKeyPath))
-                {
-                    try
-                    {
-                        // Load certificate with private key using CreateFromPemFile
-                        var clientCert = X509Certificate2.CreateFromPemFile(CertPath, CertKeyPath);
-
-                        handler.SslOptions.ClientCertificates = new X509CertificateCollection { clientCert };
-                        Log.Info("Client certificate loaded successfully");
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Warn($"Failed to load client certificate: {ex.Message}");
-                    }
+                    serverName = ServerName;
                 }
 
-                var channelOptions = new GrpcChannelOptions
+                try
                 {
-                    HttpHandler = handler,
-                    ServiceConfig = BuildRetryServiceConfig(),
-                    // Enables gzip compression for outgoing/incoming messages.
-                    CompressionProviders = new List<ICompressionProvider>
+                    if (!File.Exists(rootCertPath))
                     {
-                        new GzipCompressionProvider(CompressionLevel.Fastest)
+                        throw new FileNotFoundException($"Root certificate file not found: {rootCertPath}", rootCertPath);
                     }
-                };
 
-                return GrpcChannel.ForAddress($"https://{endpoint}", channelOptions);
+                    var rootCert = X509CertificateLoader.LoadCertificateFromFile(rootCertPath);
+                    Log.Info($"Loaded root certificate from: {rootCertPath}");
+
+                    var handler = new SocketsHttpHandler
+                    {
+                        SslOptions = new SslClientAuthenticationOptions
+                        {
+                            TargetHost = serverName,
+                            RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+                            {
+                                if (certificate == null)
+                                {
+                                    return false;
+                                }
+                                if (errors == SslPolicyErrors.None)
+                                {
+                                    return true;
+                                }
+                                if ((errors & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) != 0)
+                                {
+                                    return false;
+                                }
+
+                                using var customChain = new X509Chain();
+                                customChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                                customChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                                customChain.ChainPolicy.CustomTrustStore.Add(rootCert);
+                                if (chain != null)
+                                {
+                                    foreach (var element in chain.ChainElements)
+                                    {
+                                        customChain.ChainPolicy.ExtraStore.Add(element.Certificate);
+                                    }
+                                }
+
+                                var serverCert = certificate as X509Certificate2 ?? new X509Certificate2(certificate);
+                                return customChain.Build(serverCert);
+                            }
+                        }
+                    };
+                    ConfigureKeepalive(handler);
+
+                    // Add client certificate for mTLS if required or available
+                    var requireClientCert = Environment.GetEnvironmentVariable("GRPC_HELLO_REQUIRE_CLIENT_CERT") == "Y";
+                    var fallbackKeyPath = Path.Combine(certBasePath, "private.key");
+                    var resolvedKeyPath = File.Exists(certKeyPath) ? certKeyPath : fallbackKeyPath;
+
+                    if (requireClientCert)
+                    {
+                        if (!File.Exists(certPath) || !File.Exists(resolvedKeyPath))
+                        {
+                            throw new FileNotFoundException(
+                                $"Client certificate material not found for mTLS in {certBasePath}");
+                        }
+                        var clientCert = X509Certificate2.CreateFromPemFile(certPath, resolvedKeyPath);
+                        handler.SslOptions.ClientCertificates = new X509CertificateCollection { clientCert };
+                        Log.Info("Client certificate loaded successfully for mTLS");
+                    }
+                    else if (File.Exists(certPath) && File.Exists(resolvedKeyPath))
+                    {
+                        try
+                        {
+                            var clientCert = X509Certificate2.CreateFromPemFile(certPath, resolvedKeyPath);
+                            handler.SslOptions.ClientCertificates = new X509CertificateCollection { clientCert };
+                            Log.Info("Client certificate loaded successfully");
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warn($"Failed to load optional client certificate: {ex.Message}");
+                        }
+                    }
+
+                    var channelOptions = new GrpcChannelOptions
+                    {
+                        HttpHandler = handler,
+                        ServiceConfig = BuildRetryServiceConfig(),
+                        // Enables gzip compression for outgoing/incoming messages.
+                        CompressionProviders = new List<ICompressionProvider>
+                        {
+                            new GzipCompressionProvider(CompressionLevel.Fastest)
+                        }
+                    };
+
+                    return GrpcChannel.ForAddress($"https://{endpoint}", channelOptions);
+                }
+                catch (Exception ex)
+                {
+                    if (Environment.GetEnvironmentVariable("GRPC_HELLO_INSECURE_FALLBACK") == "Y")
+                    {
+                        Log.Warn($"TLS configuration failed: {ex.Message}. GRPC_HELLO_INSECURE_FALLBACK=Y - falling back to insecure.");
+                    }
+                    else
+                    {
+                        Log.Error($"TLS configuration failed: {ex.Message}. Set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow an insecure connection.");
+                        throw;
+                    }
+                }
             }
 
             Log.Info($"Connect with InSecure({endpoint})");

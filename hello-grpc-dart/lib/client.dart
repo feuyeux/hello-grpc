@@ -49,7 +49,10 @@ class Client {
     _logger = Logger('HelloClient');
     _setupSignalHandling();
 
-    _logger.info('Starting gRPC client [version: ${Utils.getVersion()}]');
+    final version = Utils.getVersion();
+    _logger.info('Starting gRPC client [version: $version]');
+
+    var succeeded = false;
 
     // Retry logic for connection
     for (var attempt = 1; attempt <= retryAttempts; attempt++) {
@@ -60,8 +63,9 @@ class Client {
 
       _logger.info('Connection attempt $attempt/$retryAttempts');
 
+      ClientChannel? channel;
       try {
-        final channel = await _createChannel();
+        channel = await _createChannel();
         _stub = LandingServiceClient(
           channel,
           options: CallOptions(
@@ -71,15 +75,18 @@ class Client {
         );
 
         // Run all gRPC patterns
-        final success = await _runGrpcCalls(
+        succeeded = await _runGrpcCalls(
           const Duration(milliseconds: requestDelayMs),
           iterationCount,
         );
 
-        await channel.shutdown();
-
-        if (success || _shutdownRequested) {
+        if (succeeded || _shutdownRequested) {
           break;
+        }
+
+        if (attempt < retryAttempts) {
+          _logger.info('Retrying in $retryDelaySeconds seconds...');
+          await Future.delayed(const Duration(seconds: retryDelaySeconds));
         }
       } on Exception catch (e) {
         _logger.severe('Connection attempt $attempt failed: $e');
@@ -87,18 +94,21 @@ class Client {
           _logger.info('Retrying in $retryDelaySeconds seconds...');
           await Future.delayed(const Duration(seconds: retryDelaySeconds));
         }
+      } finally {
+        await channel?.shutdown();
       }
     }
 
     if (_shutdownRequested) {
       _logger.info('Client execution was cancelled');
+      exit(0);
+    } else if (!succeeded) {
+      _logger.severe('All connection attempts failed');
+      exit(1);
     } else {
       _logger.info('Client execution completed successfully');
+      exit(0);
     }
-
-    // Explicitly exit to ensure the process terminates
-    // This is necessary because some async operations (like logging) may keep the process alive
-    exit(0);
   }
 
   /// Configure logging for the application
@@ -418,7 +428,7 @@ class Client {
     return List.generate(
       defaultBatchSize,
       (index) => TalkRequest()
-        ..data = Utils.randomId(5)
+        ..data = Utils.randomId(6)
         ..meta = 'DART',
     );
   }

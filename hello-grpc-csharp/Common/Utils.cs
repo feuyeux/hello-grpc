@@ -10,7 +10,7 @@ namespace Common
     /// </summary>
     public static class Utils
     {
-        public static readonly Random HelloRandom = new();
+        public static Random HelloRandom => Random.Shared;
 
         public static readonly List<string> HelloList = new()
         {

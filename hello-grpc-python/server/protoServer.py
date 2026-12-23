@@ -63,8 +63,8 @@ logger.setLevel(logging.INFO)
 console = logging.StreamHandler()
 console.setLevel(logging.INFO)
 console_formatter = logging.Formatter(
-    "[%(asctime)s] [%(levelname)s] [%(name)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S.%f",
+    "[%(asctime)s.%(msecs)03d] [%(levelname)s] [%(name)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 console.setFormatter(console_formatter)
 
@@ -73,8 +73,8 @@ file_handler = RotatingFileHandler(
 )
 file_handler.setLevel(logging.INFO)
 file_formatter = logging.Formatter(
-    "[%(asctime)s] [%(threadName)s] [%(levelname)s] [%(name)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S.%f",
+    "[%(asctime)s.%(msecs)03d] [%(threadName)s] [%(levelname)s] [%(name)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 file_handler.setFormatter(file_formatter)
 

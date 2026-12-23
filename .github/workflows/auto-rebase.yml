@@ -91,6 +91,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           # Source security validation functions
           source .github/scripts/security-validation.sh
@@ -150,13 +151,13 @@ jobs:
               echo "mode=skip" >> $GITHUB_OUTPUT
               echo "⏭️  Comment does not contain /rebase command, skipping"
             fi
-          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && [[ -n "${{ inputs.pr_number }}" ]]; then
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && [[ -n "${INPUT_PR_NUMBER}" ]]; then
             # Manual workflow dispatch with specific PR
             # Sanitize and validate PR number
-            PR_NUMBER="${{ inputs.pr_number }}"
+            PR_NUMBER="${INPUT_PR_NUMBER}"
             PR_NUMBER=$(sanitize_input "$PR_NUMBER" "pr_number") || {
               echo "mode=skip" >> $GITHUB_OUTPUT
-              echo "❌ Invalid PR number format: ${{ inputs.pr_number }}"
+              echo "❌ Invalid PR number format: ${INPUT_PR_NUMBER}"
               exit 1
             }
             
@@ -213,10 +214,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          ELIGIBLE_PRS: ${{ steps.filter_prs.outputs.eligible_prs }}
         run: |
-          # Parse eligible PRs from JSON array
-          ELIGIBLE_PRS='${{ steps.filter_prs.outputs.eligible_prs }}'
-          
           # Initialize results tracking
           REBASE_RESULTS="[]"
           SUCCESS_COUNT=0
@@ -225,8 +224,8 @@ jobs:
           echo "🚀 Starting rebase execution for eligible PRs"
           echo "================================================"
           
-          # Process each PR
-          echo "$ELIGIBLE_PRS" | jq -r '.[]' | while IFS= read -r pr_number; do
+          # Process each PR (use process substitution so counters persist in current shell)
+          while IFS= read -r pr_number; do
             if [[ -z "$pr_number" ]]; then
               continue
             fi
@@ -306,19 +305,19 @@ jobs:
                   echo "User Message: $USER_MESSAGE"
                 fi
                 
-                # Send failure notification with error details
+                # Send failure notification with error details (safe array args, no eval)
                 echo "📢 Sending failure notification..."
-                NOTIFY_ARGS="--type failure --pr $pr_number --error-type $ERROR_TYPE --error-msg \"$ERROR_MESSAGE\""
+                notify_args=(--type failure --pr "$pr_number" --error-type "$ERROR_TYPE" --error-msg "$ERROR_MESSAGE")
                 if [[ -n "$USER_MESSAGE" ]]; then
-                  NOTIFY_ARGS="$NOTIFY_ARGS --user-msg \"$USER_MESSAGE\""
+                  notify_args+=(--user-msg "$USER_MESSAGE")
                 fi
                 
                 # Add conflict label for conflict errors
                 if [[ "$ERROR_TYPE" == "rebase_conflict" ]] || [[ "$ERROR_TYPE" == "conflict" ]]; then
-                  NOTIFY_ARGS="$NOTIFY_ARGS --add-conflict-label"
+                  notify_args+=(--add-conflict-label)
                 fi
                 
-                eval ".github/scripts/notify-rebase.sh $NOTIFY_ARGS" || echo "⚠️  Failed to send failure notification"
+                .github/scripts/notify-rebase.sh "${notify_args[@]}" || echo "⚠️  Failed to send failure notification"
               else
                 # Create fallback error result
                 FAILURE_RESULT=$(jq -n \
@@ -347,7 +346,7 @@ jobs:
                   || echo "⚠️  Failed to send failure notification"
               fi
             fi
-          done
+          done < <(echo "$ELIGIBLE_PRS" | jq -r '.[]')
           
           echo ""
           echo "================================================"
@@ -371,17 +370,21 @@ jobs:
       
       - name: Summary
         if: steps.filter_prs.outputs.has_eligible_prs == 'true'
+        env:
+          SUCCESS_COUNT: ${{ steps.rebase_execution.outputs.success_count }}
+          FAILURE_COUNT: ${{ steps.rebase_execution.outputs.failure_count }}
+          REBASE_RESULTS: ${{ steps.rebase_execution.outputs.rebase_results }}
         run: |
           echo "## 📊 Auto-Rebase Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Successful:** ${{ steps.rebase_execution.outputs.success_count }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Failed:** ${{ steps.rebase_execution.outputs.failure_count }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Total:** $((${{ steps.rebase_execution.outputs.success_count }} + ${{ steps.rebase_execution.outputs.failure_count }}))" >> $GITHUB_STEP_SUMMARY
+          echo "**Successful:** ${SUCCESS_COUNT}" >> $GITHUB_STEP_SUMMARY
+          echo "**Failed:** ${FAILURE_COUNT}" >> $GITHUB_STEP_SUMMARY
+          echo "**Total:** $((SUCCESS_COUNT + FAILURE_COUNT))" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           
           # Show failed PRs if any
-          if [[ ${{ steps.rebase_execution.outputs.failure_count }} -gt 0 ]]; then
+          if [[ "${FAILURE_COUNT}" -gt 0 ]]; then
             echo "### ❌ Failed PRs" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
-            echo '${{ steps.rebase_execution.outputs.rebase_results }}' | jq -r '.[] | select(.success == false) | "- PR #\(.pr_number): `\(.error_type)` - \(.error_message)"' >> $GITHUB_STEP_SUMMARY
+            printf '%s\n' "$REBASE_RESULTS" | jq -r '.[] | select(.success == false) | "- PR #\(.pr_number): `\(.error_type)` - \(.error_message)"' >> $GITHUB_STEP_SUMMARY
           fi

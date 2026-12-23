@@ -1,4 +1,4 @@
-FROM dart:latest AS build-base
+FROM dart:stable AS build-base
 RUN apt-get update && apt-get install -y \
     protobuf-compiler \
     git \

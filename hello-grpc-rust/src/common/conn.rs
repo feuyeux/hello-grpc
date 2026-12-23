@@ -2,6 +2,7 @@
 #![allow(unused_variables)]
 
 use std::env;
+use std::error::Error;
 use std::fs;
 use std::future::Future;
 use std::time::Duration;
@@ -83,108 +84,108 @@ fn with_keepalive(endpoint: Endpoint) -> Endpoint {
         .keep_alive_while_idle(true)
 }
 
-pub async fn build_client() -> LandingServiceClient<Channel> {
-    // Check etcd service discovery first
-    if etcd::is_etcd_discovery() {
-        match etcd::resolve_from_etcd().await {
-            Ok(address) => {
-                info!("Resolved service via etcd: {}", address);
-                let endpoint = Endpoint::from_shared(address.clone())
-                    .unwrap_or_else(|error| panic!("Invalid etcd-resolved address: {:?}", error));
-                let channel = with_keepalive(endpoint)
-                    .connect()
-                    .await
-                    .unwrap_or_else(|error| {
-                        panic!("Failed to connect to etcd-resolved address: {:?}", error)
-                    });
-                return LandingServiceClient::new(channel)
-                    .send_compressed(CompressionEncoding::Gzip)
-                    .accept_compressed(CompressionEncoding::Gzip);
-            }
-            Err(e) => {
-                error!("etcd discovery enabled but resolution failed: {}", e);
-                panic!(
-                    "GRPC_HELLO_DISCOVERY=etcd but no service instance found: {}",
-                    e
-                );
-            }
-        }
-    }
-
-    let is_tls = env::var("GRPC_HELLO_SECURE").is_ok_and(|v| v == "Y");
+async fn connect_to_target(
+    raw_target: &str,
+    is_tls: bool,
+) -> Result<LandingServiceClient<Channel>, Box<dyn Error + Send + Sync>> {
+    let authority = raw_target
+        .strip_prefix("https://")
+        .or_else(|| raw_target.strip_prefix("http://"))
+        .unwrap_or(raw_target);
 
     if is_tls {
-        let address = format!("https://{}:{}", grpc_backend_host(), grpc_backend_port());
+        let address = format!("https://{}", authority);
 
         // Load certificates at runtime. Resolution order: CERT_BASE_PATH env
-        // var, then the platform default. Fail fast when TLS is requested but
-        // the certificates cannot be read.
-        let cert = fs::read(trans::client_cert_chain()).unwrap_or_else(|e| {
-            panic!(
-                "GRPC_HELLO_SECURE=Y but failed to read client cert chain {:?}: {}",
-                trans::client_cert_chain(),
-                e
-            )
-        });
-        let key = fs::read(trans::client_cert_key()).unwrap_or_else(|e| {
-            panic!(
-                "GRPC_HELLO_SECURE=Y but failed to read client key {:?}: {}",
-                trans::client_cert_key(),
-                e
-            )
-        });
-        let ca = fs::read(trans::client_root_cert()).unwrap_or_else(|e| {
-            panic!(
-                "GRPC_HELLO_SECURE=Y but failed to read root cert {:?}: {}",
-                trans::client_root_cert(),
-                e
-            )
-        });
+        // var, then the platform default. Fail fast when TLS is requested
+        // unless GRPC_HELLO_INSECURE_FALLBACK=Y is explicitly set.
+        let tls_result: Result<Channel, Box<dyn Error + Send + Sync>> = async {
+            let cert = fs::read(trans::client_cert_chain()).map_err(|e| {
+                format!(
+                    "GRPC_HELLO_SECURE=Y but failed to read client cert chain {:?}: {}",
+                    trans::client_cert_chain(),
+                    e
+                )
+            })?;
+            let key = fs::read(trans::client_cert_key()).map_err(|e| {
+                format!(
+                    "GRPC_HELLO_SECURE=Y but failed to read client key {:?}: {}",
+                    trans::client_cert_key(),
+                    e
+                )
+            })?;
+            let ca = fs::read(trans::client_root_cert()).map_err(|e| {
+                format!(
+                    "GRPC_HELLO_SECURE=Y but failed to read root cert {:?}: {}",
+                    trans::client_root_cert(),
+                    e
+                )
+            })?;
 
-        // creating identity from key and certificate
-        let identity_cert = Identity::from_pem(cert, key);
-        let ca = Certificate::from_pem(ca);
+            let identity_cert = Identity::from_pem(cert, key);
+            let ca = Certificate::from_pem(ca);
+            let tls = ClientTlsConfig::new()
+                .domain_name(DOMAIN_NAME)
+                .identity(identity_cert)
+                .ca_certificate(ca);
 
-        // telling the client what is the identity of our server
-        let tls = ClientTlsConfig::new()
-            .domain_name(DOMAIN_NAME)
-            .identity(identity_cert)
-            .ca_certificate(ca);
+            let endpoint = Endpoint::from_shared(address.clone())?;
+            let channel_builder = with_keepalive(endpoint.tls_config(tls)?);
+            let channel = channel_builder.connect().await?;
+            Ok(channel)
+        }
+        .await;
 
-        let endpoint = Endpoint::from_shared(address)
-            .unwrap_or_else(|error| panic!("Invalid gRPC server address: {:?}", error));
-        if let Ok(channel_builder) = endpoint.tls_config(tls) {
-            let channel_builder = with_keepalive(channel_builder);
-            if let Ok(channel) = channel_builder.connect().await {
-                info!("Connect with TLS(:{})", grpc_backend_port());
-                // Enables gzip compression for outgoing/incoming messages.
-                return LandingServiceClient::new(channel)
+        match tls_result {
+            Ok(channel) => {
+                info!("Connect with TLS ({})", address);
+                return Ok(LandingServiceClient::new(channel)
                     .send_compressed(CompressionEncoding::Gzip)
-                    .accept_compressed(CompressionEncoding::Gzip);
-            } else {
-                error!("Failed to connect with TLS");
+                    .accept_compressed(CompressionEncoding::Gzip));
             }
-        } else {
-            error!("Failed to build TLS client configuration");
+            Err(err) => {
+                error!("Failed to establish TLS connection to {}: {}", address, err);
+                let allow_fallback =
+                    env::var("GRPC_HELLO_INSECURE_FALLBACK").is_ok_and(|v| v == "Y");
+                if !allow_fallback {
+                    return Err(format!(
+                        "TLS connection failed (set GRPC_HELLO_INSECURE_FALLBACK=Y to explicitly allow insecure fallback): {}",
+                        err
+                    )
+                    .into());
+                }
+                warn!("GRPC_HELLO_INSECURE_FALLBACK=Y - falling back to insecure connection");
+            }
         }
     }
 
-    let address = format!("http://{}:{}", grpc_backend_host(), grpc_backend_port());
-    info!(
-        "Connect with insecure connection (:{})",
-        grpc_backend_port()
-    );
+    let address = format!("http://{}", authority);
     info!("Connect with insecure address: {}", address);
-    let endpoint = Endpoint::from_shared(address)
-        .unwrap_or_else(|error| panic!("Invalid gRPC server address: {:?}", error));
-    let channel = with_keepalive(endpoint)
-        .connect()
-        .await
-        .unwrap_or_else(|error| panic!("Failed to connect to gRPC server: {:?}", error));
-    // Enables gzip compression for outgoing/incoming messages.
-    LandingServiceClient::new(channel)
+    let endpoint = Endpoint::from_shared(address)?;
+    let channel = with_keepalive(endpoint).connect().await?;
+    Ok(LandingServiceClient::new(channel)
         .send_compressed(CompressionEncoding::Gzip)
-        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Gzip))
+}
+
+pub async fn build_client() -> Result<LandingServiceClient<Channel>, Box<dyn Error + Send + Sync>> {
+    let is_tls = env::var("GRPC_HELLO_SECURE").is_ok_and(|v| v == "Y");
+
+    // Check etcd service discovery first
+    if etcd::is_etcd_discovery() {
+        let resolved = etcd::resolve_from_etcd().await.map_err(|e| {
+            error!("etcd discovery enabled but resolution failed: {}", e);
+            format!(
+                "GRPC_HELLO_DISCOVERY=etcd but no service instance found: {}",
+                e
+            )
+        })?;
+        info!("Resolved service via etcd: {}", resolved);
+        return connect_to_target(&resolved, is_tls).await;
+    }
+
+    let target = format!("{}:{}", grpc_backend_host(), grpc_backend_port());
+    connect_to_target(&target, is_tls).await
 }
 
 fn grpc_server() -> String {

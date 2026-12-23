@@ -1,12 +1,13 @@
 #!/bin/bash
+set -euo pipefail
 # Unified script to generate gRPC code from proto files for different languages
 # Usage: ./proto2x.sh [language]
 # Supported languages: go, js, py, swift, ts, dart, all
 
 cd "$(
-    cd "$(dirname "$0")" >/dev/null 2>&1
+    cd "$(dirname "$0")/.." >/dev/null 2>&1
     pwd -P
-)/" || exit
+)" || exit 1
 
 # Check if language argument is provided
 if [ $# -eq 0 ]; then
@@ -42,7 +43,7 @@ generate_go() {
     # Install the protoc plugins if they don't exist
     if ! command -v protoc-gen-go &>/dev/null; then
         echo "Installing protoc-gen-go..."
-        export GOPROXY=https://mirrors.aliyun.com/goproxy/
+        export GOPROXY="${GOPROXY:-https://mirrors.aliyun.com/goproxy/}"
         go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
     else
         echo "protoc-gen-go is already installed."
@@ -50,7 +51,7 @@ generate_go() {
 
     if ! command -v protoc-gen-go-grpc &>/dev/null; then
         echo "Installing protoc-gen-go-grpc..."
-        export GOPROXY=https://mirrors.aliyun.com/goproxy/
+        export GOPROXY="${GOPROXY:-https://mirrors.aliyun.com/goproxy/}"
         go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
     else
         echo "protoc-gen-go-grpc is already installed."
@@ -102,7 +103,6 @@ generate_py() {
 
     # grpcio-tools
     export tools_version=$(python -m grpc.tools.protoc --version | cut -d' ' -f2)
-    alias protoc=protoc"${tools_version}"
     echo "protoc version:$(protoc --version | cut -d' ' -f2);tools version: ${tools_version}"
 
     # generate python code to conn folder
@@ -196,7 +196,7 @@ generate_dart() {
     # Update dependencies
     flutter pub get
 
-    cd ..
+    cd ../..
     echo "Dart gRPC code generation completed"
 }
 

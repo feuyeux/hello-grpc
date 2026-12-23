@@ -14,7 +14,41 @@ import uuid
 import grpc
 
 SERVICE_NAME = "python"
-IS_SECURE = os.getenv("GRPC_HELLO_SECURE") == "Y"
+
+
+def _is_secure_env():
+    """Return True iff GRPC_HELLO_SECURE is currently set to 'Y'."""
+    return os.getenv("GRPC_HELLO_SECURE") == "Y"
+
+
+def _extract_error_status(context, exc):
+    """Extract gRPC status name and message from an RpcError or aborted context."""
+    status_name = None
+    message = str(exc)
+
+    if isinstance(exc, grpc.RpcError):
+        code_fn = getattr(exc, "code", None)
+        if callable(code_fn):
+            code = code_fn()
+            if code is not None:
+                status_name = getattr(code, "name", str(code))
+        details_fn = getattr(exc, "details", None)
+        if not message and callable(details_fn):
+            message = details_fn() or ""
+
+    if status_name is None and context is not None:
+        code_fn = getattr(context, "code", None)
+        if callable(code_fn):
+            ctx_code = code_fn()
+            if ctx_code is not None and ctx_code != grpc.StatusCode.OK:
+                status_name = getattr(ctx_code, "name", str(ctx_code))
+        details_fn = getattr(context, "details", None)
+        if not message and callable(details_fn):
+            message = details_fn() or ""
+
+    if status_name is None:
+        status_name = "INTERNAL"
+    return status_name, message
 
 # Substrings that appear in auth_context()["security_level"] when the
 # underlying transport has no encryption. grpc-python sets this entry on
@@ -106,10 +140,10 @@ def is_secure(context):
     try:
         auth_context = context.auth_context()
     except Exception:
-        return IS_SECURE
+        return _is_secure_env()
 
     if not auth_context:
-        return IS_SECURE
+        return _is_secure_env()
 
     # security_level is a list of bytes entries; any marker that names
     # the no-encryption or integrity-only levels means the wire is
@@ -364,6 +398,7 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                 )
                 return response
             except Exception as e:
+                status_code, message = _extract_error_status(context, e)
                 log_request_error(
                     self.logger,
                     method,
@@ -371,9 +406,9 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                     peer,
                     secure,
                     start_time,
-                    "INTERNAL",
-                    "INTERNAL",
-                    str(e),
+                    status_code,
+                    status_code,
+                    message,
                     e,
                 )
                 raise
@@ -398,6 +433,7 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                     self.logger, method, request_id, peer, secure, start_time
                 )
             except Exception as e:
+                status_code, message = _extract_error_status(context, e)
                 log_request_error(
                     self.logger,
                     method,
@@ -405,9 +441,9 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                     peer,
                     secure,
                     start_time,
-                    "INTERNAL",
-                    "INTERNAL",
-                    str(e),
+                    status_code,
+                    status_code,
+                    message,
                     e,
                 )
                 raise
@@ -432,6 +468,7 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                 )
                 return response
             except Exception as e:
+                status_code, message = _extract_error_status(context, e)
                 log_request_error(
                     self.logger,
                     method,
@@ -439,9 +476,9 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                     peer,
                     secure,
                     start_time,
-                    "INTERNAL",
-                    "INTERNAL",
-                    str(e),
+                    status_code,
+                    status_code,
+                    message,
                     e,
                 )
                 raise
@@ -466,6 +503,7 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                     self.logger, method, request_id, peer, secure, start_time
                 )
             except Exception as e:
+                status_code, message = _extract_error_status(context, e)
                 log_request_error(
                     self.logger,
                     method,
@@ -473,9 +511,9 @@ class LoggingInterceptor(grpc.ServerInterceptor):
                     peer,
                     secure,
                     start_time,
-                    "INTERNAL",
-                    "INTERNAL",
-                    str(e),
+                    status_code,
+                    status_code,
+                    message,
                     e,
                 )
                 raise

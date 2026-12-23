@@ -46,21 +46,42 @@ async fn main() -> Result<(), Box<dyn Error>> {
     info!("Starting gRPC client [version: {}]", get_version());
 
     // Retry logic for connection
+    let mut succeeded = false;
+    let mut last_err: Option<Box<dyn Error>> = None;
+
     for attempt in 1..=RETRY_ATTEMPTS {
         match connect_and_run(attempt).await {
-            Ok(success) => {
-                if success {
-                    break;
+            Ok(true) => {
+                succeeded = true;
+                break;
+            }
+            Ok(false) => {
+                error!("Connection attempt {} did not succeed", attempt);
+                if attempt < RETRY_ATTEMPTS {
+                    info!("Retrying in {} seconds...", RETRY_DELAY_SECONDS);
+                    time::sleep(Duration::from_secs(RETRY_DELAY_SECONDS)).await;
                 }
             }
             Err(e) => {
                 error!("Connection attempt {} failed: {}", attempt, e);
+                last_err = Some(e);
                 if attempt < RETRY_ATTEMPTS {
                     info!("Retrying in {} seconds...", RETRY_DELAY_SECONDS);
                     time::sleep(Duration::from_secs(RETRY_DELAY_SECONDS)).await;
                 }
             }
         }
+    }
+
+    if !succeeded {
+        error!(
+            "All {} connection attempts failed; exiting with error",
+            RETRY_ATTEMPTS
+        );
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        std::process::exit(1);
     }
 
     info!("Client execution completed successfully");
@@ -71,7 +92,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn connect_and_run(attempt: u32) -> Result<bool, Box<dyn Error>> {
     info!("Connection attempt {}/{}", attempt, RETRY_ATTEMPTS);
 
-    let mut client = build_client().await;
+    let mut client = build_client().await.map_err(|e| -> Box<dyn Error> { e })?;
     info!("Successfully connected to gRPC server");
 
     run_grpc_calls(&mut client, REQUEST_DELAY_MS, ITERATION_COUNT).await

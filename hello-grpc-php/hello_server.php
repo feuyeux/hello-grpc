@@ -85,9 +85,10 @@ if (isset($options['addr'])) {
 // gRPC C extension does not expose a PHP-level stop() method, and exit(0)
 // from inside the handler can deadlock on the extension's internal mutexes.
 $shutdownRequested = false;
+$etcdCleanup = null;
 
 function handleShutdown($signal) {
-    global $log, $shutdownRequested;
+    global $log, $shutdownRequested, $etcdCleanup;
 
     $sigName = ($signal === SIGTERM) ? 'SIGTERM' : 'SIGINT';
 
@@ -100,6 +101,11 @@ function handleShutdown($signal) {
 
     if (isset($log)) {
         $log->info("Received $sigName signal, shutting down");
+    }
+
+    if (is_callable($etcdCleanup)) {
+        $etcdCleanup();
+        $etcdCleanup = null;
     }
 
     // Force-kill because exit(0) from a signal handler inside the
@@ -142,7 +148,6 @@ try {
     $conn = new Connection();
 
     // Register with etcd if discovery is enabled
-    $etcdCleanup = null;
     if (EtcdDiscovery::isEtcdDiscovery()) {
         try {
             $host = getenv('GRPC_SERVER') ?: 'localhost';

@@ -422,7 +422,7 @@ pub async fn bidirectional_streaming_rpc(
                         stream_id: stream_id_clone.clone(),
                         error: format!("Stream error: {}", status),
                     });
-                    break;
+                    return;
                 }
             }
         }

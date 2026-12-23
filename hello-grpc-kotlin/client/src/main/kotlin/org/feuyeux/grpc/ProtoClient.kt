@@ -26,6 +26,7 @@ import org.feuyeux.grpc.proto.TalkRequest
 import org.feuyeux.grpc.proto.TalkResponse
 import java.io.Closeable
 import java.util.concurrent.TimeUnit
+import kotlin.system.exitProcess
 import kotlin.system.measureTimeMillis
 
 // Configuration constants
@@ -38,6 +39,7 @@ private const val REQUEST_TIMEOUT_SECONDS = 5L
 private const val DEFAULT_BATCH_SIZE = 5
 
 private val logger = logger("ProtoClient")
+@Volatile
 private var shutdownRequested = false
 
 /**
@@ -47,45 +49,70 @@ suspend fun main() = coroutineScope {
     setupSignalHandling()
     logger.info("Starting gRPC client [version: ${getVersion()}]")
 
-    // Retry logic for connection
-    for (attempt in 1..RETRY_ATTEMPTS) {
-        if (shutdownRequested) {
-            logger.info("Client shutting down, aborting connection attempts")
-            return@coroutineScope
-        }
+    var overallSuccess = false
 
-        logger.info("Connection attempt $attempt/$RETRY_ATTEMPTS")
-
-        try {
-            // Initialize OpenTelemetry when GRPC_HELLO_OTEL=Y, then
-            // build the interceptor chain. Otel.clientInterceptor()
-            // returns null when the env var is unset, so the chain
-            // degrades to the pre-OTel single-interceptor shape.
-            val otel = Otel.initOtel("hello-grpc-kotlin-client")
-            val otelClient = Otel.clientInterceptor(otel)
-            val interceptors = if (otelClient != null) {
-                arrayOf(HeaderClientInterceptor(), otelClient)
-            } else {
-                arrayOf<io.grpc.ClientInterceptor>(HeaderClientInterceptor())
+    try {
+        // Retry logic for connection
+        for (attempt in 1..RETRY_ATTEMPTS) {
+            if (shutdownRequested) {
+                logger.info("Client shutting down, aborting connection attempts")
+                break
             }
-            val channel = Connection.getChannel(*interceptors)
-            ProtoClient(channel).use { client ->
-                val success = runGrpcCalls(client, REQUEST_DELAY_MS, ITERATION_COUNT)
-                if (success || shutdownRequested) {
-                    return@coroutineScope
+
+            logger.info("Connection attempt $attempt/$RETRY_ATTEMPTS")
+
+            var channel: ManagedChannel? = null
+            try {
+                // Initialize OpenTelemetry when GRPC_HELLO_OTEL=Y, then
+                // build the interceptor chain. Otel.clientInterceptor()
+                // returns null when the env var is unset, so the chain
+                // degrades to the pre-OTel single-interceptor shape.
+                val otel = Otel.initOtel("hello-grpc-kotlin-client")
+                val otelClient = Otel.clientInterceptor(otel)
+                val interceptors = if (otelClient != null) {
+                    arrayOf(HeaderClientInterceptor(), otelClient)
+                } else {
+                    arrayOf<io.grpc.ClientInterceptor>(HeaderClientInterceptor())
+                }
+                channel = Connection.getChannel(*interceptors)
+                ProtoClient(channel).use { client ->
+                    val success = runGrpcCalls(client, REQUEST_DELAY_MS, ITERATION_COUNT)
+                    if (success) {
+                        overallSuccess = true
+                        break
+                    }
+                    if (shutdownRequested) {
+                        break
+                    }
+                }
+                if (attempt < RETRY_ATTEMPTS && !shutdownRequested) {
+                    logger.info("Retrying in $RETRY_DELAY_SECONDS seconds...")
+                    delay(RETRY_DELAY_SECONDS * 1000)
+                }
+            } catch (e: Exception) {
+                logger.error("Connection attempt $attempt failed: ${e.message}")
+                if (attempt < RETRY_ATTEMPTS && !shutdownRequested) {
+                    logger.info("Retrying in $RETRY_DELAY_SECONDS seconds...")
+                    delay(RETRY_DELAY_SECONDS * 1000)
+                }
+            } finally {
+                if (channel != null && !channel.isShutdown) {
+                    channel.shutdown()
+                    if (!channel.awaitTermination(5, TimeUnit.SECONDS)) {
+                        channel.shutdownNow()
+                    }
                 }
             }
-        } catch (e: Exception) {
-            logger.error("Connection attempt $attempt failed: ${e.message}")
-            if (attempt < RETRY_ATTEMPTS && !shutdownRequested) {
-                logger.info("Retrying in $RETRY_DELAY_SECONDS seconds...")
-                delay(RETRY_DELAY_SECONDS * 1000)
-            }
         }
+    } finally {
+        Otel.shutdown()
     }
 
     if (shutdownRequested) {
         logger.info("Client execution was cancelled")
+    } else if (!overallSuccess) {
+        logger.error("Failed to execute all gRPC calls successfully")
+        exitProcess(1)
     } else {
         logger.info("Client execution completed successfully")
     }
@@ -183,12 +210,16 @@ class ProtoClient(private val channel: ManagedChannel) : Closeable {
     private val logger = logger()
     // "gzip" enables gzip compression of outgoing request messages for this stub.
     private val stub = LandingServiceCoroutineStub(channel)
-        .withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .withCompression("gzip")
 
     override fun close() {
-        channel.shutdown().awaitTermination(5, TimeUnit.SECONDS)
-        logger.info("Client connection closed")
+        if (!channel.isShutdown) {
+            channel.shutdown()
+            if (!channel.awaitTermination(5, TimeUnit.SECONDS)) {
+                channel.shutdownNow()
+            }
+            logger.info("Client connection closed")
+        }
     }
 
     /**
@@ -201,7 +232,9 @@ class ProtoClient(private val channel: ManagedChannel) : Closeable {
         
         try {
             val duration = measureTimeMillis {
-                val response = stub.talk(request)
+                val response = stub
+                    .withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .talk(request)
                 logger.info("Unary call successful")
                 logResponse(response)
             }
@@ -223,7 +256,9 @@ class ProtoClient(private val channel: ManagedChannel) : Closeable {
         try {
             var responseCount = 0
             val duration = measureTimeMillis {
-                val responseFlow = stub.talkOneAnswerMore(request)
+                val responseFlow = stub
+                    .withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .talkOneAnswerMore(request)
                 responseFlow.collect { response ->
                     if (shutdownRequested) {
                         logger.info("Server streaming cancelled")
@@ -265,7 +300,9 @@ class ProtoClient(private val channel: ManagedChannel) : Closeable {
             }
             
             val startTime = System.currentTimeMillis()
-            val response = stub.talkMoreAnswerOne(listToFlow(requests))
+            val response = stub
+                .withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .talkMoreAnswerOne(listToFlow(requests))
             val duration = System.currentTimeMillis() - startTime
             logger.info("Client streaming completed: sent ${requests.size} requests in ${duration}ms")
             return response
@@ -300,7 +337,9 @@ class ProtoClient(private val channel: ManagedChannel) : Closeable {
                     }
                 }
                 
-                val responseFlow = stub.talkBidirectional(listToFlow(requests))
+                val responseFlow = stub
+                    .withDeadlineAfter(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .talkBidirectional(listToFlow(requests))
                 responseFlow.collect { response ->
                     if (shutdownRequested) {
                         logger.info("Bidirectional streaming cancelled")

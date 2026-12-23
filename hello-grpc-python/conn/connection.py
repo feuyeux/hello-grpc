@@ -99,8 +99,8 @@ file_handler = RotatingFileHandler(
 )
 file_handler.setLevel(logging.INFO)
 file_formatter = logging.Formatter(
-    "[%(asctime)s] [%(threadName)s] [%(levelname)s] [%(name)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S.%f",
+    "[%(asctime)s.%(msecs)03d] [%(threadName)s] [%(levelname)s] [%(name)s] %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 file_handler.setFormatter(file_formatter)
 
@@ -174,20 +174,27 @@ def build_channel():
     python_version = sys.version_info
 
     if secure == "Y":
+        # Dynamically resolve certificate paths from CERT_BASE_PATH
+        base_path = get_cert_base_path()
+        cert_path = os.path.join(base_path, "cert.pem")
+        cert_key_path = os.path.join(base_path, "private.key")
+        cert_chain_path = os.path.join(base_path, "full_chain.pem")
+        root_cert_path = os.path.join(base_path, "myssl_root.cer")
+
         # Build secure channel with TLS
         try:
             # Read root certificate for server verification
-            with open(root_cert, "rb") as f:
+            with open(root_cert_path, "rb") as f:
                 root_certificates = f.read()
 
             # Read client certificate and private key for mutual TLS
-            with open(cert, "rb") as f:
+            with open(cert_path, "rb") as f:
                 certificate_chain = f.read()
 
-            with open(cert_key, "rb") as f:
+            with open(cert_key_path, "rb") as f:
                 private_key = f.read()
 
-            logger.info("Loaded root certificate from: %s", root_cert)
+            logger.info("Loaded root certificate from: %s", root_cert_path)
             logger.info("Using mutual TLS (client certificate required)")
 
             # Create TLS credentials with client certificates (mutual TLS)
@@ -206,10 +213,10 @@ def build_channel():
             logger.info(
                 "Using certificate paths: cert=%s, cert_key=%s, "
                 "cert_chain=%s, root_cert=%s",
-                cert,
-                cert_key,
-                cert_chain,
-                root_cert,
+                cert_path,
+                cert_key_path,
+                cert_chain_path,
+                root_cert_path,
             )
             logger.info(
                 "Connect with TLS to %s (Python %s.%s.%s)",
@@ -242,8 +249,8 @@ def build_channel():
     else:
         # Build insecure channel
         logger.info(
-            "Connect with insecure (:%s) (Python %s.%s.%s)",
-            port,
+            "Connect with insecure (%s) (Python %s.%s.%s)",
+            address,
             python_version[0],
             python_version[1],
             python_version[2],

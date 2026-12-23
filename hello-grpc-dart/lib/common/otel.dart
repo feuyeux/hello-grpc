@@ -91,7 +91,11 @@ api.Tracer? get _tracer {
   return api.globalTracerProvider.getTracer('hello-grpc-dart');
 }
 
-api.Span? _startSpan(String name, api.SpanKind kind) {
+api.Span? _startSpan(
+  String name,
+  api.SpanKind kind, {
+  api.Context? context,
+}) {
   final tracer = _tracer;
   if (tracer == null) {
     return null;
@@ -99,11 +103,43 @@ api.Span? _startSpan(String name, api.SpanKind kind) {
   return tracer.startSpan(
     name,
     kind: kind,
+    context: context ?? api.Context.current,
     attributes: [
       api.Attribute.fromString('rpc.system', 'grpc'),
       api.Attribute.fromString('rpc.method', name),
     ],
   );
+}
+
+String _formatTraceparent(api.SpanContext sc) {
+  final flags = sc.traceFlags.toRadixString(16).padLeft(2, '0');
+  return '00-${sc.traceId}-${sc.spanId}-$flags';
+}
+
+api.SpanContext? _parseTraceparent(String header) {
+  final parts = header.trim().split('-');
+  if (parts.length < 4 || parts[0].length != 2) {
+    return null;
+  }
+  final traceIdHex = parts[1];
+  final spanIdHex = parts[2];
+  final flagsHex = parts[3];
+  if (traceIdHex.length != 32 || spanIdHex.length != 16 || flagsHex.length != 2) {
+    return null;
+  }
+  try {
+    final traceId = api.TraceId.fromString(traceIdHex);
+    final spanId = api.SpanId.fromString(spanIdHex);
+    final traceFlags = int.parse(flagsHex, radix: 16);
+    return api.SpanContext(
+      traceId,
+      spanId,
+      traceFlags,
+      api.TraceState.empty(),
+    );
+  } on FormatException {
+    return null;
+  }
 }
 
 /// Returns the client interceptor to attach to outgoing channels.
@@ -115,9 +151,21 @@ grpc.ServerInterceptor get serverInterceptor => const OtelServerInterceptor();
 // --- Client interceptor -----------------------------------------------------
 
 /// gRPC client interceptor that creates an outbound [api.SpanKind.client] span
-/// for each unary or streaming RPC and ends it when the response completes.
+/// for each unary or streaming RPC, injects W3C `traceparent` metadata, and
+/// ends the span when the response completes.
 class OtelClientInterceptor implements grpc.ClientInterceptor {
   const OtelClientInterceptor();
+
+  grpc.CallOptions _injectTraceparent(
+    grpc.CallOptions options,
+    api.Span span,
+  ) {
+    return options.mergedWith(
+      grpc.CallOptions(
+        metadata: {'traceparent': _formatTraceparent(span.spanContext)},
+      ),
+    );
+  }
 
   @override
   grpc.ResponseFuture<R> interceptUnary<Q, R>(
@@ -131,7 +179,8 @@ class OtelClientInterceptor implements grpc.ClientInterceptor {
       return invoker(method, request, options);
     }
 
-    final response = invoker(method, request, options)
+    final mergedOptions = _injectTraceparent(options, span);
+    final response = invoker(method, request, mergedOptions)
       ..then(
         (_) {
           span.end();
@@ -157,32 +206,86 @@ class OtelClientInterceptor implements grpc.ClientInterceptor {
       return invoker(method, requests, options);
     }
 
-    final response = invoker(method, requests, options);
+    final mergedOptions = _injectTraceparent(options, span);
+    final response = invoker(method, requests, mergedOptions);
+    return _SpanFinishingResponseStream<R>(response, span);
+  }
+}
 
-    // ResponseStream hides the underlying stream; grpc-dart does not expose a
-    // public way to wrap the response stream itself. We therefore end the span
-    // when the single-response future resolves (which is derived from the same
-    // underlying stream). For true full-stream tracing, the server side is the
-    // more reliable span boundary because it can observe stream completion.
-    response.single.then(
-      (_) {
-        span.end();
+/// Wraps a [grpc.ResponseStream] so the associated OTel span is ended cleanly
+/// on stream completion, error, or cancellation without double-listening.
+class _SpanFinishingResponseStream<R> extends Stream<R>
+    implements grpc.ResponseStream<R> {
+  _SpanFinishingResponseStream(this._inner, this._span);
+
+  final grpc.ResponseStream<R> _inner;
+  final api.Span _span;
+  bool _ended = false;
+
+  void _endSpan({Object? error}) {
+    if (_ended) {
+      return;
+    }
+    _ended = true;
+    if (error != null) {
+      _span.setStatus(api.StatusCode.error, error.toString());
+    }
+    _span.end();
+  }
+
+  @override
+  Future<Map<String, String>> get headers => _inner.headers;
+
+  @override
+  Future<Map<String, String>> get trailers => _inner.trailers;
+
+  @override
+  grpc.ResponseFuture<R> get single {
+    return _inner.single
+      ..then(
+        (_) => _endSpan(),
+        onError: (Object error) => _endSpan(error: error),
+      );
+  }
+
+  @override
+  Future<void> cancel() {
+    _endSpan();
+    return _inner.cancel();
+  }
+
+  @override
+  StreamSubscription<R> listen(
+    void Function(R event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    return _inner.listen(
+      onData,
+      onError: (Object error, StackTrace stackTrace) {
+        _endSpan(error: error);
+        if (onError != null) {
+          if (onError is void Function(Object, StackTrace)) {
+            onError(error, stackTrace);
+          } else if (onError is void Function(Object)) {
+            onError(error);
+          }
+        }
       },
-      onError: (Object error) {
-        span
-          ..setStatus(api.StatusCode.error, error.toString())
-          ..end();
+      onDone: () {
+        _endSpan();
+        onDone?.call();
       },
+      cancelOnError: cancelOnError,
     );
-
-    return response;
   }
 }
 
 // --- Server interceptor -----------------------------------------------------
 
-/// gRPC server interceptor that creates an inbound [api.SpanKind.server] span
-/// for each RPC.
+/// gRPC server interceptor that extracts W3C `traceparent` metadata and creates
+/// an inbound [api.SpanKind.server] span for each RPC.
 class OtelServerInterceptor implements grpc.ServerInterceptor {
   const OtelServerInterceptor();
 
@@ -193,12 +296,32 @@ class OtelServerInterceptor implements grpc.ServerInterceptor {
     Stream<Q> requests,
     grpc.ServerStreamingInvoker<Q, R> invoker,
   ) {
-    final span = _startSpan(method.name, api.SpanKind.server);
+    if (!otelEnabled()) {
+      return invoker(call, method, requests);
+    }
+
+    var parentContext = api.Context.current;
+    final traceparent = call.clientMetadata?['traceparent'];
+    if (traceparent != null && traceparent.isNotEmpty) {
+      final parentSpanContext = _parseTraceparent(traceparent);
+      if (parentSpanContext != null) {
+        parentContext = api.contextWithSpanContext(
+          parentContext,
+          parentSpanContext,
+        );
+      }
+    }
+
+    final span = _startSpan(
+      method.name,
+      api.SpanKind.server,
+      context: parentContext,
+    );
     if (span == null) {
       return invoker(call, method, requests);
     }
 
-    final context = api.contextWithSpan(api.Context.current, span);
+    final context = api.contextWithSpan(parentContext, span);
     final response = api
         .zone(context)
         .run(() => invoker(call, method, requests));

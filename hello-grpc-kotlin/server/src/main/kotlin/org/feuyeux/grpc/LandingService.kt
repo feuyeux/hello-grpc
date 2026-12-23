@@ -2,6 +2,7 @@ package org.feuyeux.grpc
 
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.metrics.LongCounter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import org.apache.logging.log4j.kotlin.logger
 import org.feuyeux.grpc.proto.*
@@ -23,6 +24,8 @@ class LandingService(openTelemetry: OpenTelemetry = OpenTelemetry.noop()) :
                 .build()
             log.info("TALK RESPONSE: status=${response.status}, resultsCount=${response.resultsCount}")
             response
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             log.error("Error in talk method: ${e.message}", e)
             log.error("Error type: ${e.javaClass.name}")
@@ -44,6 +47,8 @@ class LandingService(openTelemetry: OpenTelemetry = OpenTelemetry.noop()) :
                             .build()
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 log.error("Error in talkOneAnswerMore method", e)
                 throw ErrorMapper.toStatusException(e, "")
@@ -64,6 +69,8 @@ class LandingService(openTelemetry: OpenTelemetry = OpenTelemetry.noop()) :
                 .setStatus(200)
                 .addAllResults(talkResults)
                 .build()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             log.error("Error in talkMoreAnswerOne method", e)
             throw ErrorMapper.toStatusException(e, "")
@@ -83,6 +90,8 @@ class LandingService(openTelemetry: OpenTelemetry = OpenTelemetry.noop()) :
                             .build()
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 log.error("Error in talkBidirectional method", e)
                 throw ErrorMapper.toStatusException(e, "")
@@ -102,7 +111,7 @@ class LandingService(openTelemetry: OpenTelemetry = OpenTelemetry.noop()) :
         kv["data"] = hello + "," + Utils.match(hello)
         kv["meta"] = "KOTLIN"
         return TalkResult.newBuilder()
-            .setId(System.nanoTime())
+            .setId(System.currentTimeMillis())
             .setType(ResultType.OK)
             .putAllKv(kv)
             .build()

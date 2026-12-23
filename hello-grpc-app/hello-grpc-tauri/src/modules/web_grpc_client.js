@@ -23,11 +23,10 @@
 class WebGrpcClient {
     /// Initialize the web gRPC client
     /// 
-    /// @param {string} host - Server hostname (gRPC server host)
-    /// @param {number} port - Server port (gRPC server port, gateway uses port+1)
+    /// @param {string} host - HTTP gateway hostname
+    /// @param {number} port - HTTP gateway port
     constructor(host, port) {
-        // Connect to HTTP gateway server (typically gRPC port + 1)
-        this.baseUrl = `http://${host}:9997`;
+        this.baseUrl = `http://${host}:${port}`;
     }
 
     /// Execute unary RPC call (single request → single response)
@@ -49,7 +48,8 @@ class WebGrpcClient {
             body: JSON.stringify({
                 data: request.data,
                 meta: request.meta
-            })
+            }),
+            signal: AbortSignal.timeout(10000)
         });
 
         if (response.ok) {
@@ -69,7 +69,8 @@ class WebGrpcClient {
             body: JSON.stringify({
                 data: request.data,
                 meta: request.meta
-            })
+            }),
+            signal: AbortSignal.timeout(10000)
         });
 
         if (response.ok) {
@@ -97,7 +98,8 @@ class WebGrpcClient {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ requests: requestList })
+            body: JSON.stringify({ requests: requestList }),
+            signal: AbortSignal.timeout(10000)
         });
 
         if (response.ok) {
@@ -122,7 +124,8 @@ class WebGrpcClient {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ requests: requestList })
+            body: JSON.stringify({ requests: requestList }),
+            signal: AbortSignal.timeout(10000)
         });
 
         if (response.ok) {

@@ -24,6 +24,8 @@ function otelEnabled() {
 let initialized = false;
 // B2: module-level meter, set in initOtel when the SDK is available.
 let _meter = null;
+let _nodeSdk = null;
+let _meterProvider = null;
 
 function initOtel(serviceName) {
   if (!otelEnabled() || initialized) {
@@ -39,23 +41,19 @@ function initOtel(serviceName) {
   //     @opentelemetry/instrumentation-grpc \
   //     @opentelemetry/sdk-metrics
   let nodeSdk;
-  let otel;
-  let grpcInstrumentation;
   try {
     const { NodeSDK } = require("@opentelemetry/sdk-node");
     const { ConsoleSpanExporter } = require(
       "@opentelemetry/sdk-trace-base"
     );
-    ({ otel } = require("@opentelemetry/api"));
-    ({ GrpcInstrumentation } = require(
+    const { GrpcInstrumentation } = require(
       "@opentelemetry/instrumentation-grpc"
-    ));
+    );
 
     // B2 — Metrics setup
-    const { MeterProvider, PeriodicExportingMetricReader } = require(
+    const { MeterProvider, PeriodicExportingMetricReader, ConsoleMetricExporter } = require(
       "@opentelemetry/sdk-metrics"
     );
-    const { ConsoleMetricExporter } = require("@opentelemetry/sdk-metrics");
     const meterProvider = new MeterProvider({
       readers: [
         new PeriodicExportingMetricReader({
@@ -66,6 +64,7 @@ function initOtel(serviceName) {
     });
     const otelApi = require("@opentelemetry/api");
     otelApi.metrics.setGlobalMeterProvider(meterProvider);
+    _meterProvider = meterProvider;
     _meter = otelApi.metrics.getMeter(serviceName);
 
     nodeSdk = new NodeSDK({
@@ -86,8 +85,33 @@ function initOtel(serviceName) {
     return;
   }
   nodeSdk.start();
+  _nodeSdk = nodeSdk;
   // Convenience: surface a global for tests / debugging.
   global.__otelSdk = nodeSdk;
+}
+
+/**
+ * Flush and shut down OpenTelemetry SDK and MeterProvider if initialized.
+ * Safe to call when OTel is disabled or not initialized.
+ * @returns {Promise<void>}
+ */
+async function shutdownOtel() {
+  const sdk = _nodeSdk;
+  const mp = _meterProvider;
+  _nodeSdk = null;
+  _meterProvider = null;
+  _meter = null;
+  initialized = false;
+  delete global.__otelSdk;
+
+  const tasks = [];
+  if (sdk && typeof sdk.shutdown === "function") {
+    tasks.push(sdk.shutdown().catch(() => {}));
+  }
+  if (mp && typeof mp.shutdown === "function") {
+    tasks.push(mp.shutdown().catch(() => {}));
+  }
+  await Promise.all(tasks);
 }
 
 /**
@@ -102,4 +126,4 @@ function getCounter(name, description) {
   return _meter.createCounter(name, { description });
 }
 
-module.exports = { envOtelEnabled, otelEnabled, initOtel, getCounter };
+module.exports = { envOtelEnabled, otelEnabled, initOtel, shutdownOtel, getCounter };

@@ -14,6 +14,7 @@ public static class Otel
     public const string MeterName = "hello-grpc-csharp";
     public const string ActivitySourceName = "hello-grpc-csharp";
     public static readonly ActivitySource ActivitySource = new(ActivitySourceName);
+    private static readonly Meter SharedMeter = new(MeterName);
 
     public static bool Enabled() => Environment.GetEnvironmentVariable(EnvEnabled) == "Y";
 
@@ -54,8 +55,7 @@ public static class Otel
     /// </summary>
     public static Counter<long> RpcCallsCounter()
     {
-        var meter = new Meter(MeterName);
-        return meter.CreateCounter<long>("rpc_calls_total", "{call}", "Total number of gRPC calls handled");
+        return SharedMeter.CreateCounter<long>("rpc_calls_total", "{call}", "Total number of gRPC calls handled");
     }
 
     /// <summary>

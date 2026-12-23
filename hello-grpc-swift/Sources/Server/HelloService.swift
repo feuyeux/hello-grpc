@@ -14,6 +14,8 @@ final class HelloService: Hello_LandingService.ServiceProtocol, @unchecked Senda
     
     // Lazy backend client - created on first use
     private var _backendClient: Hello_LandingService.ClientProtocol?
+    private var _rawClient: GRPCClient<HTTP2ClientTransport.Posix>?
+    private var _connectionTask: Task<Void, any Error>?
     private let backendClientLock = NSLock()
     
     init(backendConfig: (host: String, port: Int, useTLS: Bool)?, certBasePath: String) {
@@ -25,6 +27,24 @@ final class HelloService: Hello_LandingService.ServiceProtocol, @unchecked Senda
         self.backendConfig = nil
         self.certBasePath = ""
         self._backendClient = backendClient
+    }
+
+    deinit {
+        _rawClient?.beginGracefulShutdown()
+        _connectionTask?.cancel()
+    }
+
+    func shutdownBackendClient() {
+        backendClientLock.lock()
+        let rawClient = _rawClient
+        let task = _connectionTask
+        _rawClient = nil
+        _connectionTask = nil
+        _backendClient = nil
+        backendClientLock.unlock()
+
+        rawClient?.beginGracefulShutdown()
+        task?.cancel()
     }
     
     private func getBackendClient() throws -> Hello_LandingService.ClientProtocol? {
@@ -59,7 +79,13 @@ final class HelloService: Hello_LandingService.ServiceProtocol, @unchecked Senda
             
             if config.useTLS {
                 logger.info("Using TLS for backend connection")
-                let rootCertPath = "\(certBasePath)/full_chain.pem"
+                let rootCertPath = "\(certBasePath)/myssl_root.cer"
+                guard FileManager.default.fileExists(atPath: rootCertPath) else {
+                    throw RPCError(
+                        code: .failedPrecondition,
+                        message: "Backend TLS root certificate not found at \(rootCertPath)"
+                    )
+                }
                 
                 backendTransport = try HTTP2ClientTransport.Posix(
                     target: .ipv4(host: config.host, port: config.port),
@@ -83,6 +109,10 @@ final class HelloService: Hello_LandingService.ServiceProtocol, @unchecked Senda
             }
             
             let client = GRPCClient(transport: backendTransport)
+            _rawClient = client
+            _connectionTask = Task {
+                try await client.runConnections()
+            }
             _backendClient = Hello_LandingService.Client(wrapping: client)
             logger.info("Backend client initialized successfully")
         }
@@ -264,15 +294,13 @@ final class HelloService: Hello_LandingService.ServiceProtocol, @unchecked Senda
             )
         }
         var kv: [String: String] = [:]
-        kv["id"] = ""
+        kv["id"] = UUID().uuidString
         kv["idx"] = rid
         let hello: String = Utils.helloList[index]
-        kv["data"] = hello + "," + Utils.ansMap[hello]!
+        kv["data"] = hello + "," + (Utils.ansMap[hello] ?? "Thank you")
         kv["meta"] = "SWIFT"
         var result = Hello_TalkResult()
-        let now = Date()
-        let timeInterval: TimeInterval = now.timeIntervalSince1970
-        result.id = Int64(timeInterval)
+        result.id = Int64(Date().timeIntervalSince1970 * 1000)
         result.type = .ok
         result.kv = kv
         return result

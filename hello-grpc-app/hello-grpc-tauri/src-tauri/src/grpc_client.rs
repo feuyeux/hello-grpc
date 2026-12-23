@@ -284,9 +284,18 @@ impl GrpcClient {
             match result {
                 Ok(Ok(response)) => {
                     let mut stream = response.into_inner();
-                    while let Ok(Some(msg)) = stream.message().await {
-                        if response_tx.send(Ok(msg)).await.is_err() {
-                            break;
+                    loop {
+                        match stream.message().await {
+                            Ok(Some(msg)) => {
+                                if response_tx.send(Ok(msg)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(status) => {
+                                let _ = response_tx.send(Err(status)).await;
+                                break;
+                            }
                         }
                     }
                 }

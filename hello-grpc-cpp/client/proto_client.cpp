@@ -12,6 +12,7 @@
  * 7. Cleanup and shutdown
  */
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <iostream>
@@ -59,7 +60,7 @@ volatile sig_atomic_t shutdown_requested = 0;
  * @brief Signal handler for graceful shutdown
  */
 void signal_handler(int signal) {
-  LOG(INFO) << "Received shutdown signal, cancelling operations";
+  (void)signal;
   shutdown_requested = 1;
 }
 
@@ -130,6 +131,7 @@ public:
     while (reader->Read(&response)) {
       if (shutdown_requested) {
         LOG(INFO) << "Server streaming cancelled";
+        context.TryCancel();
         break;
       }
       response_count++;
@@ -179,6 +181,7 @@ public:
     for (const auto &request : requests) {
       if (shutdown_requested) {
         LOG(INFO) << "Client streaming cancelled";
+        context.TryCancel();
         break;
       }
 
@@ -233,6 +236,17 @@ public:
     std::shared_ptr<ClientReaderWriter<TalkRequest, TalkResponse>> stream(
         stub_->TalkBidirectional(&context));
 
+    struct ThreadGuard {
+      std::thread &t;
+      ClientContext &ctx;
+      ~ThreadGuard() {
+        if (t.joinable()) {
+          ctx.TryCancel();
+          t.join();
+        }
+      }
+    };
+
     // Thread to handle sending requests
     std::thread writer_thread([&stream, &requests]() {
       int request_count = 0;
@@ -257,12 +271,14 @@ public:
       LOG(INFO) << "Closing send side of bidirectional stream";
       stream->WritesDone();
     });
+    ThreadGuard guard{writer_thread, context};
 
     // Main thread handles receiving responses
     TalkResponse response;
     while (stream->Read(&response)) {
       if (shutdown_requested) {
         LOG(INFO) << "Bidirectional streaming cancelled";
+        context.TryCancel();
         break;
       }
 
@@ -272,7 +288,9 @@ public:
       log_response(response);
     }
 
-    writer_thread.join();
+    if (writer_thread.joinable()) {
+      writer_thread.join();
+    }
     Status status = stream->Finish();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - start_time)
@@ -328,9 +346,16 @@ private:
     // B3 span creation (B3): inject trace-id / span-id when OTel is enabled.
     const char *otel_flag = std::getenv("GRPC_HELLO_OTEL");
     if (otel_flag && std::string(otel_flag) == "Y") {
-      // Use Utils::uuid() for a random trace/span id (hex-formatted by uuid()).
-      context.AddMetadata("x-b3-traceid", Utils::uuid());
-      context.AddMetadata("x-b3-spanid", Utils::uuid());
+      // Strip hyphens from UUID to produce valid 32-hex B3 trace-id and 16-hex span-id.
+      std::string trace_id = Utils::uuid();
+      trace_id.erase(std::remove(trace_id.begin(), trace_id.end(), '-'),
+                     trace_id.end());
+      std::string span_id = Utils::uuid();
+      span_id.erase(std::remove(span_id.begin(), span_id.end(), '-'),
+                    span_id.end());
+      span_id = span_id.substr(0, 16);
+      context.AddMetadata("x-b3-traceid", trace_id);
+      context.AddMetadata("x-b3-spanid", span_id);
       context.AddMetadata("x-b3-sampled", "1");
       LOG(INFO) << "[otel] injected B3 headers (x-b3-traceid, x-b3-spanid)";
     }
@@ -460,6 +485,13 @@ int main(int argc, char **argv) {
 
       if (success || shutdown_requested) {
         break; // Success or deliberate cancellation, no retry needed
+      }
+
+      if (attempt < RETRY_ATTEMPTS) {
+        LOG(INFO) << "Retrying in " << RETRY_DELAY_MS << "ms...";
+        std::this_thread::sleep_for(std::chrono::milliseconds(RETRY_DELAY_MS));
+      } else {
+        LOG(ERROR) << "Maximum connection attempts reached, exiting";
       }
 
     } catch (const std::exception &e) {

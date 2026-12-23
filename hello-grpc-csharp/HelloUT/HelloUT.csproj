@@ -20,6 +20,7 @@
         <!-- https://www.nuget.org/packages/coverlet.collector -->
         <PackageReference Include="coverlet.collector" Version="6.0.4" />
         <ProjectReference Include="..\Common\Common.csproj" />
+        <ProjectReference Include="..\HelloServer\HelloServer.csproj" />
     </ItemGroup>
 
 </Project>
