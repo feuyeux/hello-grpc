@@ -10,7 +10,7 @@ environment:
 
 dependencies:
   #  https://pub.dev/packages/async
-  async: ^2.11.0
+  async: ^2.13.1
   # https://pub.dev/packages/grpc
   grpc: ^4.0.1
   # https://pub.dev/packages/protobuf
