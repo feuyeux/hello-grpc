@@ -34,6 +34,6 @@ dependencies:
   fixnum: ^1.1.0
 dev_dependencies:
   # https://pub.dev/packages/lints
-  lints: ^5.0.0
+  lints: ^6.1.0
   # https://pub.dev/packages/test
   test: ^1.25.8
