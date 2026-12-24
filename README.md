@@ -16,7 +16,7 @@
 [![GitHub license](https://img.shields.io/github/license/feuyeux/hello-grpc)](https://github.com/feuyeux/hello-grpc/blob/main/LICENSE)
 [![Docker Pulls](https://img.shields.io/docker/pulls/feuyeux/grpc_server_java)](https://hub.docker.com/u/feuyeux)
 
-This repository demonstrates comparable gRPC implementations across 12 programming languages, with Docker, Kubernetes, gateway, service mesh, TLS, and observability examples. It is a learning and interoperability repository rather than a drop-in production platform.
+This repository demonstrates comparable gRPC implementations across 12 programming languages, plus desktop/web applications and an HTTP → gRPC gateway, with Docker, Kubernetes, service mesh, TLS, and observability examples. It is a learning and interoperability repository rather than a drop-in production platform.
 
 On macOS 26+ with Apple silicon, the Dockerfile-based build and run scripts can use Apple's `container` OCI runtime; see [docker/CONTAINER_RUNTIME.md](docker/CONTAINER_RUNTIME.md).
 
@@ -40,6 +40,18 @@ Each implementation covers the same four RPC shapes and shared protobuf contract
 | 10  | [Kotlin](hello-grpc-kotlin)  | **[gRPC-Kotlin](https://github.com/grpc/grpc-kotlin/releases)** | [IntelliJ IDEA][4]        |
 | 11  | [Swift](hello-grpc-swift)    | **[gRPC-Swift](https://github.com/grpc/grpc-swift/releases)**   | [Xcode][32]    |
 | 12  | [PHP](hello-grpc-php)        | **[gRPC-PHP](https://packagist.org/packages/grpc/grpc)**        | [PhpStorm][33]   |
+
+## Desktop, Web & Gateway Applications
+
+[`hello-grpc-app/`](hello-grpc-app) contains end-to-end clients and an HTTP gateway built on the same [`proto/landing.proto`](proto/landing.proto) contract:
+
+- [`hello-grpc-flutter`](hello-grpc-app/hello-grpc-flutter/README.md) — Flutter client for Android, iOS, desktop, and Web.
+- [`hello-grpc-tauri`](hello-grpc-app/hello-grpc-tauri/README.md) — Tauri 2 desktop client with a Rust/Tonic backend and static web mode.
+- [`hello-grpc-dioxus`](hello-grpc-app/hello-grpc-dioxus/README.md) — pure-Rust Dioxus 0.7 desktop client using Tonic.
+- [`hello-grpc-electrobun`](hello-grpc-app/hello-grpc-electrobun/README.md) — Electrobun + Bun/TypeScript desktop client using `@grpc/grpc-js`.
+- [`hello-grpc-gateway`](hello-grpc-app/hello-grpc-gateway/README.md) — Go HTTP/JSON → gRPC gateway used by the web clients.
+
+See [`hello-grpc-app/README.md`](hello-grpc-app/README.md) for the topology, native/web connection modes, and per-app documentation.
 
 ## gRPC Architecture & Communication Patterns
 
@@ -81,6 +93,18 @@ Each implementation covers the same four RPC shapes and shared protobuf contract
 
 The matrix above describes repository implementation paths. Runtime support still depends on the host toolchain and upstream libraries; the parity matrix records the latest commands and known platform blockers.
 
+## More Examples & Documentation
+
+- [`hello-grpc-app/`](hello-grpc-app) — Flutter, Tauri, Dioxus, and Electrobun clients plus the HTTP → gRPC gateway.
+- [`integration-tests/`](integration-tests) — cross-language interoperability tests (`test-interop.sh`).
+- [`docker/`](docker) — multi-language Dockerfiles, build/run scripts, and smoke tests ([README](docker/README.md)).
+- [`scripts/tls/`](scripts/tls) — TLS/mTLS certificates and start/test scripts ([README](scripts/tls/README.md)).
+- [`scripts/proxy/`](scripts/proxy) — proxy examples ([README](scripts/proxy/README.md)).
+- [`scripts/k8s/`](scripts/k8s) — Kubernetes, Helm, and service mesh manifests.
+- [`scripts/benchmark/`](scripts/benchmark) — ghz benchmark scripts.
+- [`doc/parity-matrix.md`](doc/parity-matrix.md) — 12 × 23 feature parity audit with verification notes.
+- [`proto/landing.proto`](proto/landing.proto) — canonical `LandingService` contract for all language implementations; [`proto-gateway/landing2.proto`](proto-gateway/landing2.proto) is a separate gateway experiment contract.
+
 ## Project Statistics
 
 [![Repo size](https://img.shields.io/github/repo-size/feuyeux/hello-grpc)](https://github.com/feuyeux/hello-grpc)
@@ -88,10 +112,9 @@ The matrix above describes repository implementation paths. Runtime support stil
 [![Commit activity](https://img.shields.io/github/commit-activity/m/feuyeux/hello-grpc)](https://github.com/feuyeux/hello-grpc/graphs/commit-activity)
 [![Contributors](https://img.shields.io/github/contributors/feuyeux/hello-grpc)](https://github.com/feuyeux/hello-grpc/graphs/contributors)
 
-Star history: [star-history.com/#feuyeux/hello-grpc](https://star-history.com/#feuyeux/hello-grpc&Date).
-The live embed was removed because GitHub now restricts the stargazer timeline API
-to repository collaborators, so third-party star charts cannot render without an
-owner-supplied token ([details](https://www.star-history.com/blog/github-stargazer-api-restriction)).
+### Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=feuyeux/hello-grpc&type=Date)](https://star-history.com/#feuyeux/hello-grpc&Date)
 
 [1]: <https://maven.apache.org/>
 [2]: <https://junit.org/junit5/>
