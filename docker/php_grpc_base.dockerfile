@@ -9,7 +9,7 @@
 #   grpc-src.tar        — grpc v1.81.1 + submodules (abseil, re2, protobuf, c-ares)
 #
 # Build tools stage (Alpine for musl-libc compatibility)
-FROM php:8.5-cli-alpine AS builder
+FROM php:8.6-cli-alpine AS builder
 
 # Switch to a faster apk mirror (CN-friendly). The default
 # dl-cdn.alpinelinux.org is slow on networks where github.com is
@@ -56,7 +56,7 @@ RUN MAKEFLAGS="-j2" pecl install /tmp/grpc-1.82.0.tgz && \
     cp "$GRPC_SO" /tmp/grpc.so
 
 # Runtime stage: Alpine for minimal size (~80-100MB final)
-FROM php:8.5-cli-alpine
+FROM php:8.6-cli-alpine
 
 # Install runtime dependencies + bash (needed for proto2x.sh in downstream builds)
 RUN apk add --no-cache \
