@@ -21,13 +21,18 @@ permissions:
   contents: read
   checks: write
 
+env:
+  # hello-grpc-nodejs/.npmrc pins a legacy mirror; use the public registry in
+  # CI so npm ci resolves the committed lockfile.
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+
 jobs:
   nodejs-build-test:
     name: Node.js Build & Test
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: ['20', '22']
+        node-version: ['22', '24']
     
     steps:
       - name: Checkout repository
@@ -60,6 +65,7 @@ jobs:
         with:
           name: nodejs-test-results-${{ matrix.node-version }}
           path: hello-grpc-nodejs/test-results/
+          if-no-files-found: ignore
           retention-days: 7
 
   typescript-build-test:
@@ -67,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: ['20', '22']
+        node-version: ['22', '24']
     
     steps:
       - name: Checkout repository
@@ -99,6 +105,7 @@ jobs:
         with:
           name: typescript-artifacts-${{ matrix.node-version }}
           path: hello-grpc-ts/dist/
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload TypeScript test results
@@ -107,6 +114,7 @@ jobs:
         with:
           name: typescript-test-results-${{ matrix.node-version }}
           path: hello-grpc-ts/test-results/
+          if-no-files-found: ignore
           retention-days: 7
 
       # Upload the freshly regenerated grpc-js TypeScript stubs as a

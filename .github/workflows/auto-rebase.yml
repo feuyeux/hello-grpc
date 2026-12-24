@@ -90,35 +90,71 @@ jobs:
         id: determine_pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_ON_PR: ${{ github.event.issue.pull_request != null }}
+          COMMENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENTER_LOGIN: ${{ github.event.comment.user.login }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         run: |
-          # Source security validation functions
+          # Source security validation and configuration functions
+          source .github/scripts/load-config.sh
           source .github/scripts/security-validation.sh
           
+          # Honour the enabled flag and per-trigger switches in the config file.
+          if ! is_config_enabled; then
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "⏭️  Auto-rebase is disabled by configuration."
+            exit 0
+          fi
+          case "$EVENT_NAME" in
+            issue_comment)
+              if [[ "$(get_config_bool 'triggers.on_comment' 'true')" != "true" ]]; then
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
+                echo "⏭️  Comment triggers are disabled by configuration."
+                exit 0
+              fi
+              ;;
+            push)
+              if [[ "$(get_config_bool 'triggers.on_push' 'true')" != "true" ]]; then
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
+                echo "⏭️  Push triggers are disabled by configuration."
+                exit 0
+              fi
+              ;;
+            schedule)
+              if [[ "$(get_config_bool 'triggers.on_schedule' 'true')" != "true" ]]; then
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
+                echo "⏭️  Scheduled triggers are disabled by configuration."
+                exit 0
+              fi
+              ;;
+          esac
+
           # Determine which PR(s) to process based on trigger type
-          if [[ "${{ github.event_name }}" == "issue_comment" ]]; then
-            # Check if comment contains /rebase command
-            if echo "$COMMENT_BODY" | grep -q "^/rebase"; then
+          if [[ "$EVENT_NAME" == "issue_comment" ]]; then
+            # Check if comment contains the exact /rebase command (trailing
+            # whitespace is allowed; /rebase-something is not a command).
+            if echo "$COMMENT_BODY" | grep -Eq '^/rebase([[:space:]]|$)'; then
               # Verify that the issue is actually a PR
-              if [[ "${{ github.event.issue.pull_request }}" == "" ]]; then
-                echo "mode=skip" >> $GITHUB_OUTPUT
+              if [[ "$COMMENT_ON_PR" != "true" ]]; then
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
                 echo "⏭️  Comment is on an issue, not a PR. Skipping."
                 exit 0
               fi
               
               # Sanitize and validate commenter username
-              COMMENTER="${{ github.event.comment.user.login }}"
+              COMMENTER="$COMMENTER_LOGIN"
               COMMENTER=$(sanitize_input "$COMMENTER" "username") || {
-                echo "mode=skip" >> $GITHUB_OUTPUT
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
                 echo "❌ Invalid commenter username format"
                 exit 0
               }
               
               # Sanitize and validate PR number
-              PR_NUMBER="${{ github.event.issue.number }}"
+              PR_NUMBER="$COMMENT_ISSUE_NUMBER"
               PR_NUMBER=$(sanitize_input "$PR_NUMBER" "pr_number") || {
-                echo "mode=skip" >> $GITHUB_OUTPUT
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
                 echo "❌ Invalid PR number format"
                 exit 0
               }
@@ -130,33 +166,33 @@ jobs:
               if verify_commenter_permissions "$COMMENTER" "write"; then
                 # Verify PR author identity
                 if verify_pr_author "$PR_NUMBER"; then
-                  echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
-                  echo "mode=single" >> $GITHUB_OUTPUT
+                  echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+                  echo "mode=single" >> "$GITHUB_OUTPUT"
                   echo "✅ Security validation passed. Manual rebase requested for PR #$PR_NUMBER by $COMMENTER"
                 else
-                  echo "mode=skip" >> $GITHUB_OUTPUT
+                  echo "mode=skip" >> "$GITHUB_OUTPUT"
                   echo "❌ PR author verification failed for PR #$PR_NUMBER"
                   
                   # Post a comment explaining the author verification failure
                   gh pr comment "$PR_NUMBER" --body "❌ Sorry @$COMMENTER, this PR cannot be rebased automatically. The PR author is not in the allowed list for auto-rebase."
                 fi
               else
-                echo "mode=skip" >> $GITHUB_OUTPUT
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
                 echo "❌ User $COMMENTER does not have permission to trigger rebase"
                 
                 # Post a comment explaining the permission denial
                 gh pr comment "$PR_NUMBER" --body "❌ Sorry @$COMMENTER, only repository maintainers can trigger the \`/rebase\` command."
               fi
             else
-              echo "mode=skip" >> $GITHUB_OUTPUT
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
               echo "⏭️  Comment does not contain /rebase command, skipping"
             fi
-          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]] && [[ -n "${INPUT_PR_NUMBER}" ]]; then
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]] && [[ -n "${INPUT_PR_NUMBER}" ]]; then
             # Manual workflow dispatch with specific PR
             # Sanitize and validate PR number
             PR_NUMBER="${INPUT_PR_NUMBER}"
             PR_NUMBER=$(sanitize_input "$PR_NUMBER" "pr_number") || {
-              echo "mode=skip" >> $GITHUB_OUTPUT
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
               echo "❌ Invalid PR number format: ${INPUT_PR_NUMBER}"
               exit 1
             }
@@ -164,17 +200,17 @@ jobs:
             # Verify PR author identity for manual dispatch
             echo "🔒 Verifying PR author for manual dispatch..."
             if verify_pr_author "$PR_NUMBER"; then
-              echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
-              echo "mode=single" >> $GITHUB_OUTPUT
+              echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+              echo "mode=single" >> "$GITHUB_OUTPUT"
               echo "📝 Manual workflow dispatch for PR #$PR_NUMBER (security validated)"
             else
-              echo "mode=skip" >> $GITHUB_OUTPUT
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
               echo "❌ PR author verification failed for PR #$PR_NUMBER"
               exit 1
             fi
           else
             # Process all eligible PRs (push, schedule, or workflow_dispatch without PR number)
-            echo "mode=all" >> $GITHUB_OUTPUT
+            echo "mode=all" >> "$GITHUB_OUTPUT"
             echo "🔄 Processing all eligible PRs"
           fi
       
@@ -242,13 +278,13 @@ jobs:
             
             # Validate branch names for security
             echo "🔒 Validating branch names..."
-            if ! BASE_BRANCH=$(.github/scripts/security-validation.sh validate-branch "$BASE_BRANCH" 2>&1); then
+            if ! BASE_BRANCH=$(.github/scripts/security-validation.sh validate-branch "$BASE_BRANCH"); then
               echo "❌ Invalid base branch name: $BASE_BRANCH"
               FAILURE_COUNT=$((FAILURE_COUNT + 1))
               continue
             fi
             
-            if ! HEAD_BRANCH=$(.github/scripts/security-validation.sh validate-branch "$HEAD_BRANCH" 2>&1); then
+            if ! HEAD_BRANCH=$(.github/scripts/security-validation.sh validate-branch "$HEAD_BRANCH"); then
               echo "❌ Invalid head branch name: $HEAD_BRANCH"
               FAILURE_COUNT=$((FAILURE_COUNT + 1))
               continue

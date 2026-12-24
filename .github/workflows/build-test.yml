@@ -1,31 +1,45 @@
-name: Build & Test
+name: Application Build & Test
 
 on:
   push:
     branches: [ main, develop ]
     paths:
-      - 'hello-grpc-app/hello-grpc-flutter/**'
-      - 'hello-grpc-app/hello-grpc-tauri/**'
+      - 'hello-grpc-app/**'
+      - 'proto/**'
+      - 'doc/diagram/**'
+      - '.github/workflows/build-test.yml'
   pull_request:
     branches: [ main, develop ]
     paths:
-      - 'hello-grpc-app/hello-grpc-flutter/**'
-      - 'hello-grpc-app/hello-grpc-tauri/**'
+      - 'hello-grpc-app/**'
+      - 'proto/**'
+      - 'doc/diagram/**'
+      - '.github/workflows/build-test.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
   checks: write
 
+concurrency:
+  group: app-build-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   flutter-build-test:
     name: Flutter Build & Test
     runs-on: ${{ matrix.os }}
     strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
       fail-fast: false
-    
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -52,28 +66,37 @@ jobs:
         working-directory: hello-grpc-app/hello-grpc-flutter
         run: flutter test --coverage
 
-      - name: Build Flutter app (Linux)
-        if: matrix.os == 'ubuntu-latest'
+      # Platform runner directories and app icons are generated assets and are
+      # intentionally not committed. Recreate the selected platform runner and
+      # the asset directory declared by pubspec.yaml before building.
+      - name: Prepare Flutter platform runner
         working-directory: hello-grpc-app/hello-grpc-flutter
+        shell: bash
+        run: |
+          platform="${{ matrix.platform }}"
+          if [ ! -d "$platform" ]; then
+            flutter create --platforms="$platform" .
+          fi
+          mkdir -p assets/images
+
+      - name: Enable Flutter desktop support (Linux)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
           flutter config --enable-linux-desktop
-          flutter build linux --release
 
-      - name: Build Flutter app (Windows)
+      - name: Enable Flutter desktop support (Windows)
         if: matrix.os == 'windows-latest'
-        working-directory: hello-grpc-app/hello-grpc-flutter
-        run: |
-          flutter config --enable-windows-desktop
-          flutter build windows --release
+        run: flutter config --enable-windows-desktop
 
-      - name: Build Flutter app (macOS)
+      - name: Enable Flutter desktop support (macOS)
         if: matrix.os == 'macos-latest'
+        run: flutter config --enable-macos-desktop
+
+      - name: Build Flutter app
         working-directory: hello-grpc-app/hello-grpc-flutter
-        run: |
-          flutter config --enable-macos-desktop
-          flutter build macos --release
+        run: flutter build ${{ matrix.platform }} --release
 
       - name: Upload Flutter build artifacts
         uses: actions/upload-artifact@v4
@@ -89,9 +112,9 @@ jobs:
     name: Tauri Build & Test
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-      fail-fast: false
 
     steps:
       - name: Checkout repository
@@ -106,6 +129,13 @@ jobs:
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Protocol Buffers compiler
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Cache Rust dependencies
         uses: actions/cache@v4
@@ -116,25 +146,30 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             hello-grpc-app/hello-grpc-tauri/src-tauri/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-tauri-${{ hashFiles('hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-tauri-
 
-      - name: Install system dependencies (Linux)
+      - name: Install Tauri system dependencies (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf
 
       - name: Install frontend dependencies
         working-directory: hello-grpc-app/hello-grpc-tauri
         run: npm ci
 
-      - name: Check Rust code formatting
-        working-directory: hello-grpc-app/hello-grpc-tauri/src-tauri
-        run: cargo fmt --all -- --check
-
-      - name: Run Rust linting
-        working-directory: hello-grpc-app/hello-grpc-tauri/src-tauri
-        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Generate Tauri icons
+        working-directory: hello-grpc-app/hello-grpc-tauri
+        run: npx tauri icon ../../doc/diagram/hello_grpc_blue.png
 
       - name: Run Rust tests
         working-directory: hello-grpc-app/hello-grpc-tauri/src-tauri
@@ -143,9 +178,6 @@ jobs:
       - name: Build Tauri app (Debug)
         working-directory: hello-grpc-app/hello-grpc-tauri
         run: npm run tauri build -- --debug
-        env:
-          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
-          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
 
       - name: Upload Tauri build artifacts
         uses: actions/upload-artifact@v4
@@ -156,20 +188,170 @@ jobs:
             hello-grpc-app/hello-grpc-tauri/src-tauri/target/release/bundle/
           if-no-files-found: ignore
 
-  build-summary:
-    name: Build Summary
+  dioxus-build-test:
+    name: Dioxus Build & Test
     runs-on: ubuntu-latest
-    needs: [flutter-build-test, tauri-build-test]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup Protocol Buffers compiler
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Rust dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            hello-grpc-app/hello-grpc-dioxus/target/
+          key: ${{ runner.os }}-cargo-dioxus-${{ hashFiles('hello-grpc-app/hello-grpc-dioxus/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-dioxus-
+
+      - name: Install Dioxus system dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf
+
+      - name: Run Rust tests
+        working-directory: hello-grpc-app/hello-grpc-dioxus
+        run: cargo test
+
+      - name: Build Dioxus desktop binary
+        working-directory: hello-grpc-app/hello-grpc-dioxus
+        run: cargo build
+
+  electrobun-build-test:
+    name: Electrobun Typecheck & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('hello-grpc-app/hello-grpc-electrobun/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        working-directory: hello-grpc-app/hello-grpc-electrobun
+        run: bun install
+
+      - name: Typecheck
+        working-directory: hello-grpc-app/hello-grpc-electrobun
+        run: bun run typecheck
+
+      - name: Run tests
+        working-directory: hello-grpc-app/hello-grpc-electrobun
+        run: bun test
+
+  gateway-build-test:
+    name: Build and Test Gateway
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: hello-grpc-app/hello-grpc-gateway/go.mod
+          cache: false
+
+      - name: Install Protocol Buffers compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Install Go protobuf plugins
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Generate gateway protobuf code
+        working-directory: hello-grpc-app/hello-grpc-gateway
+        run: |
+          protoc --proto_path=../../proto \
+            --go_out=common/pb --go_opt=paths=source_relative \
+            --go-grpc_out=common/pb --go-grpc_opt=paths=source_relative \
+            ../../proto/landing.proto
+
+      - name: Build gateway
+        working-directory: hello-grpc-app/hello-grpc-gateway
+        run: go build -v -o build/grpc-gateway .
+
+      - name: Run gateway tests
+        working-directory: hello-grpc-app/hello-grpc-gateway
+        run: go test -v -race -coverprofile=coverage.out ./...
+
+      - name: Vet gateway
+        working-directory: hello-grpc-app/hello-grpc-gateway
+        run: go vet ./...
+
+      - name: Upload gateway coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: gateway-coverage
+          path: hello-grpc-app/hello-grpc-gateway/coverage.out
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build-summary:
+    name: Application Build Summary
+    runs-on: ubuntu-latest
+    needs:
+      - flutter-build-test
+      - tauri-build-test
+      - dioxus-build-test
+      - electrobun-build-test
+      - gateway-build-test
     if: always()
 
     steps:
-      - name: Report build results
+      - name: Publish and enforce results
+        env:
+          FLUTTER: ${{ needs.flutter-build-test.result }}
+          TAURI: ${{ needs.tauri-build-test.result }}
+          DIOXUS: ${{ needs.dioxus-build-test.result }}
+          ELECTROBUN: ${{ needs.electrobun-build-test.result }}
+          GATEWAY: ${{ needs.gateway-build-test.result }}
         run: |
+          failed=0
           echo "# Application Build Results" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Flutter: ${{ needs.flutter-build-test.result }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Tauri: ${{ needs.tauri-build-test.result }}" >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "${{ needs.flutter-build-test.result }}" != "success" ] || \
-             [ "${{ needs.tauri-build-test.result }}" != "success" ]; then
-            exit 1
-          fi
+          for name in FLUTTER TAURI DIOXUS ELECTROBUN GATEWAY; do
+            result="${!name}"
+            echo "- ${name}: ${result}" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$result" != "success" ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"

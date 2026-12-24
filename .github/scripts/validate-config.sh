@@ -105,7 +105,7 @@ validate_int() {
     if [[ "$value" != "null" ]]; then
         if ! [[ "$value" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
             log_error "$path must be a number, got: $value"
-        elif (( $(echo "$value < $min_value" | bc -l) )); then
+        elif awk -v v="$value" -v m="$min_value" 'BEGIN { exit !(v < m) }'; then
             log_warning "$path is $value, which is less than recommended minimum: $min_value"
         fi
     fi
@@ -191,7 +191,7 @@ fi
 
 # Check rate limiting
 min_interval=$(yq eval '.limits.min_interval_hours' "$CONFIG_FILE" 2>/dev/null || echo "1")
-if (( $(echo "$min_interval < 0.5" | bc -l) )); then
+if awk -v v="$min_interval" 'BEGIN { exit !(v < 0.5) }'; then
     log_warning "min_interval_hours is very low ($min_interval). This may cause excessive CI runs."
 fi
 

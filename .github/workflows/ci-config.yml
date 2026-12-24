@@ -1,0 +1,77 @@
+name: CI Configuration
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - '.github/**'
+  pull_request:
+    branches: [ main, develop ]
+    paths:
+      - '.github/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-lint:
+    name: Workflow & Script Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+
+      - name: Install actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Run actionlint
+        run: actionlint -color
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: Run shellcheck (errors only)
+        run: shellcheck --severity=error --external-sources .github/scripts/*.sh
+
+  config-validation:
+    name: Config & Script Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install yq
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/yq \
+            https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+
+      - name: Validate auto-rebase configuration
+        run: bash .github/scripts/validate-config.sh
+
+      - name: Validate GitHub configuration cross-references
+        run: bash .github/scripts/validate-ci-config.sh
+
+      - name: Test security validation
+        run: bash .github/scripts/test-security-validation.sh
+
+      - name: Test smart skip logic
+        run: bash .github/scripts/test-smart-skip.sh
+
+      - name: Test error handling
+        run: bash .github/scripts/test-error-handling.sh
+
+      - name: Test workflow integration
+        run: bash .github/scripts/test-workflow-integration.sh

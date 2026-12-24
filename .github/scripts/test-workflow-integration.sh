@@ -262,8 +262,8 @@ test_complete_workflow_chain() {
     fi
     
     # 2. Rebase updates PR branch (force push)
-    if grep -q "git push.*--force" .github/scripts/rebase-pr.sh || \
-       grep -q "push_flag=\"--force" .github/scripts/rebase-pr.sh; then
+    if grep -q -- "--force-with-lease" .github/scripts/rebase-pr.sh || \
+       grep -q "git push.*--force" .github/scripts/rebase-pr.sh; then
         log_success "  ✓ Rebase updates PR branch with force push"
     else
         log_error "  ✗ Rebase does not update PR branch"

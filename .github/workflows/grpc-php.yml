@@ -42,6 +42,21 @@ jobs:
         working-directory: hello-grpc-php
         run: composer validate --strict
 
+      - name: Install Protocol Buffers and PHP gRPC plugin
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler protobuf-compiler-grpc
+
+      - name: Generate PHP protobuf and gRPC code
+        working-directory: hello-grpc-php
+        run: |
+          mkdir -p common/msg common/svc
+          protoc --proto_path=../proto --php_out=common/msg ../proto/landing.proto
+          protoc --proto_path=../proto \
+            --grpc_out=common/svc \
+            --plugin=protoc-gen-grpc="$(command -v grpc_php_plugin)" \
+            ../proto/landing.proto
+
       - name: Install PHP dependencies
         working-directory: hello-grpc-php
         run: composer install --prefer-dist --no-progress

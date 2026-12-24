@@ -34,20 +34,20 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '25'
           cache: 'maven'
 
       - name: Build Java project
         working-directory: hello-grpc-java
-        run: mvn clean compile -DskipTests
+        run: mvn -B clean compile -DskipTests
 
       - name: Run Java tests
         working-directory: hello-grpc-java
-        run: mvn test
+        run: mvn -B test
 
       - name: Package Java artifacts
         working-directory: hello-grpc-java
-        run: mvn package -DskipTests
+        run: mvn -B package -DskipTests
 
       - name: Upload Java build artifacts
         uses: actions/upload-artifact@v4

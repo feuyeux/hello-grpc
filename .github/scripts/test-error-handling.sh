@@ -51,11 +51,11 @@ else
     test_fail "Some error codes are missing"
 fi
 
-# Test 2: Verify retry configuration
+# Test 2: Verify retry configuration is loaded from the configuration file
 test_start "Verify retry configuration exists"
-if grep -q "MAX_RETRIES=3" "$REBASE_SCRIPT" && \
-   grep -q "INITIAL_BACKOFF=2" "$REBASE_SCRIPT"; then
-    test_pass "Retry configuration is properly set"
+if grep -q "MAX_RETRIES=\$(get_config_int 'limits.max_retries' '3'" "$REBASE_SCRIPT" && \
+   grep -q "INITIAL_BACKOFF=\$(get_config_int 'limits.retry_base_delay' '60'" "$REBASE_SCRIPT"; then
+    test_pass "Retry configuration is loaded from limits.max_retries/retry_base_delay"
 else
     test_fail "Retry configuration is missing or incorrect"
 fi
@@ -149,12 +149,12 @@ else
     test_fail "Non-retryable error handling is missing"
 fi
 
-# Test 14: Verify JSON error output format
+# Test 14: Verify JSON error output format (the payload is emitted with jq)
 test_start "Verify JSON error output includes required fields"
-if grep -q '"error_type"' "$REBASE_SCRIPT" && \
-   grep -q '"error_code"' "$REBASE_SCRIPT" && \
-   grep -q '"error_message"' "$REBASE_SCRIPT" && \
-   grep -q '"user_message"' "$REBASE_SCRIPT"; then
+if grep -q "error_type:" "$REBASE_SCRIPT" && \
+   grep -q "error_code:" "$REBASE_SCRIPT" && \
+   grep -q "error_message:" "$REBASE_SCRIPT" && \
+   grep -q "user_message:" "$REBASE_SCRIPT"; then
     test_pass "JSON error output includes all required fields"
 else
     test_fail "JSON error output is missing required fields"

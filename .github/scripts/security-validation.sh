@@ -148,7 +148,17 @@ validate_token_permissions() {
 # Function to verify PR author identity
 verify_pr_author() {
     local pr_number="$1"
-    local allowed_authors="${2:-dependabot[bot],github-actions[bot]}"
+    local allowed_authors="${2:-}"
+
+    # Fall back to filters.allowed_authors from the shared config when the
+    # caller does not pass an explicit list.
+    if [[ -z "$allowed_authors" ]]; then
+        local config_file="${CONFIG_FILE:-.github/auto-rebase-config.yml}"
+        if [[ -f "$config_file" ]] && command -v yq >/dev/null 2>&1; then
+            allowed_authors=$(yq eval '.filters.allowed_authors | join(",")' "$config_file" 2>/dev/null || true)
+        fi
+        allowed_authors="${allowed_authors:-dependabot[bot],github-actions[bot]}"
+    fi
     
     # Sanitize PR number
     pr_number=$(sanitize_input "$pr_number" "pr_number") || return 1

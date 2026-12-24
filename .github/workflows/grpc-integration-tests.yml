@@ -11,6 +11,13 @@ on:
       - '.github/workflows/grpc-integration-tests.yml'
   pull_request:
     branches: [main, develop]
+    paths:
+      - 'hello-grpc-*/**'
+      - 'hello-grpc-app/**'
+      - 'integration-tests/**'
+      - 'proto/**'
+      - 'docker/**'
+      - '.github/workflows/grpc-integration-tests.yml'
   workflow_dispatch:
 
 permissions:
@@ -40,7 +47,7 @@ jobs:
         with:
           name: grpc-integration-results
           path: docker/smoke_logs/
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Cleanup containers

@@ -34,18 +34,28 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.23'
+        go-version-file: hello-grpc-app/hello-grpc-gateway/go.mod
         check-latest: true
+        cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v4
-      with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-gateway-${{ hashFiles('hello-grpc-app/hello-grpc-gateway/go.mod') }}
-        restore-keys: |
-          ${{ runner.os }}-go-gateway-
+    - name: Install Protocol Buffers compiler
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y protobuf-compiler
+
+    - name: Install Go protobuf plugins
+      run: |
+        go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+    - name: Generate gateway protobuf code
+      working-directory: hello-grpc-app/hello-grpc-gateway
+      run: |
+        protoc --proto_path=../../proto \
+          --go_out=common/pb --go_opt=paths=source_relative \
+          --go-grpc_out=common/pb --go-grpc_opt=paths=source_relative \
+          ../../proto/landing.proto
 
     - name: Check for outdated dependencies
       id: check-deps
@@ -94,13 +104,11 @@ jobs:
         
         # Verify the build still works
         echo "Verifying build after updates..."
-        go build -v ./...
+        go build -v -o build/grpc-gateway .
         
-        # Run tests if they exist
-        if go list ./... | grep -q test; then
-          echo "Running tests..."
-          go test -v ./...
-        fi
+        # Run tests
+        echo "Running tests..."
+        go test -v -race ./...
 
     - name: Generate update summary
       if: steps.check-deps.outputs.has_updates == 'true'
@@ -132,7 +140,7 @@ jobs:
 
     - name: Create Pull Request
       if: steps.check-deps.outputs.has_updates == 'true'
-      uses: peter-evans/create-pull-request@v6
+      uses: peter-evans/create-pull-request@v7
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         commit-message: |
@@ -142,7 +150,7 @@ jobs:
           - Verified build compatibility
           - Automated dependency update via GitHub Actions
         title: "[Gateway] Update Go dependencies"
-        body-path: update_summary.md
+        body-path: hello-grpc-app/update_summary.md
         branch: gateway/update-dependencies-${{ github.run_number }}
         delete-branch: true
         labels: |
@@ -178,7 +186,7 @@ jobs:
         
         echo "### Direct Dependencies:" >> ../gateway_deps_analysis.md
         echo "\`\`\`" >> ../gateway_deps_analysis.md
-        go list -m all | grep -v "hello-grpc/hello-grpc-app/hello-grpc-gateway" | head -20 >> ../gateway_deps_analysis.md
+        go list -m all | grep -v "hello-grpc/hello-grpc-gateway" | head -20 >> ../gateway_deps_analysis.md
         echo "\`\`\`" >> ../gateway_deps_analysis.md
         echo "" >> ../gateway_deps_analysis.md
         
@@ -195,9 +203,10 @@ jobs:
       with:
         name: gateway-dependency-report-${{ github.run_number }}
         path: |
-          gateway_deps_analysis.md
-          dep_report.md
-          update_summary.md
+          hello-grpc-app/gateway_deps_analysis.md
+          hello-grpc-app/dep_report.md
+          hello-grpc-app/update_summary.md
+        if-no-files-found: ignore
         retention-days: 30
 
   build-test:
@@ -212,18 +221,37 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.23'
+        go-version-file: hello-grpc-app/hello-grpc-gateway/go.mod
+        cache: false
+
+    - name: Install Protocol Buffers compiler
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y protobuf-compiler
+
+    - name: Install Go protobuf plugins
+      run: |
+        go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+        go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+    - name: Generate gateway protobuf code
+      working-directory: hello-grpc-app/hello-grpc-gateway
+      run: |
+        protoc --proto_path=../../proto \
+          --go_out=common/pb --go_opt=paths=source_relative \
+          --go-grpc_out=common/pb --go-grpc_opt=paths=source_relative \
+          ../../proto/landing.proto
 
     - name: Build gateway
       working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
         echo "Building hello-grpc-app/hello-grpc-gateway..."
-        go build -v -o grpc-gateway ./...
+        go build -v -o build/grpc-gateway .
         
         # Check if binary was created
-        if [ -f grpc-gateway ]; then
+        if [ -f build/grpc-gateway ]; then
           echo "✅ Build successful"
-          ./grpc-gateway --help || echo "Binary created successfully"
         else
           echo "❌ Build failed - binary not found"
           exit 1
@@ -232,13 +260,9 @@ jobs:
     - name: Run tests
       working-directory: hello-grpc-app/hello-grpc-gateway
       run: |
-        if go list ./... | grep -q test; then
-          echo "Running tests..."
-          go test -v -race -coverprofile=coverage.out ./...
-          go tool cover -html=coverage.out -o coverage.html
-        else
-          echo "No tests found"
-        fi
+        echo "Running tests..."
+        go test -v -race -coverprofile=coverage.out ./...
+        go tool cover -html=coverage.out -o coverage.html
 
     - name: Upload test coverage
       if: always()
@@ -246,4 +270,5 @@ jobs:
       with:
         name: gateway-coverage-${{ github.run_number }}
         path: hello-grpc-app/hello-grpc-gateway/coverage.*
+        if-no-files-found: ignore
         retention-days: 7

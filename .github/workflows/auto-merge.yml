@@ -41,8 +41,47 @@ jobs:
           node-version: "22"
 
       - name: Setup Rust (if needed)
-        if: contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri')
+        if: |
+          contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri') ||
+          contains(github.head_ref, 'dioxus') || contains(steps.metadata.outputs.directory, 'dioxus')
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Bun (if needed)
+        if: contains(github.head_ref, 'electrobun') || contains(steps.metadata.outputs.directory, 'electrobun')
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Go (if needed)
+        if: contains(github.head_ref, 'gateway') || contains(steps.metadata.outputs.directory, 'gateway')
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: hello-grpc-app/hello-grpc-gateway/go.mod
+          cache: false
+
+      - name: Setup Protocol Buffers compiler (if needed)
+        if: |
+          contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri') ||
+          contains(github.head_ref, 'dioxus') || contains(steps.metadata.outputs.directory, 'dioxus') ||
+          contains(github.head_ref, 'gateway') || contains(steps.metadata.outputs.directory, 'gateway')
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install desktop system dependencies (if needed)
+        if: |
+          contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri') ||
+          contains(github.head_ref, 'dioxus') || contains(steps.metadata.outputs.directory, 'dioxus')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            patchelf
 
       - name: Test Flutter changes
         if: contains(github.head_ref, 'flutter') || contains(steps.metadata.outputs.directory, 'flutter')
@@ -56,8 +95,35 @@ jobs:
         if: contains(github.head_ref, 'tauri') || contains(steps.metadata.outputs.directory, 'tauri')
         working-directory: hello-grpc-app/hello-grpc-tauri
         run: |
-          npm install
-          npm run tauri build --debug
+          npm ci
+          npx tauri icon ../../doc/diagram/hello_grpc_blue.png
+          npm run tauri build -- --debug
+
+      - name: Test Dioxus changes
+        if: contains(github.head_ref, 'dioxus') || contains(steps.metadata.outputs.directory, 'dioxus')
+        working-directory: hello-grpc-app/hello-grpc-dioxus
+        run: cargo test
+
+      - name: Test Electrobun changes
+        if: contains(github.head_ref, 'electrobun') || contains(steps.metadata.outputs.directory, 'electrobun')
+        working-directory: hello-grpc-app/hello-grpc-electrobun
+        run: |
+          bun install
+          bun run typecheck
+          bun test
+
+      - name: Test gateway changes
+        if: contains(github.head_ref, 'gateway') || contains(steps.metadata.outputs.directory, 'gateway')
+        working-directory: hello-grpc-app/hello-grpc-gateway
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          protoc --proto_path=../../proto \
+            --go_out=common/pb --go_opt=paths=source_relative \
+            --go-grpc_out=common/pb --go-grpc_opt=paths=source_relative \
+            ../../proto/landing.proto
+          go test ./...
 
       - name: Enable auto-merge for safe updates (waits for required branch-protection checks)
         if: ${{ steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch' }}
@@ -88,16 +154,21 @@ jobs:
   automated-pr-merge:
     name: "Auto-merge Automated PRs"
     runs-on: ubuntu-latest
-    if: ${{ contains(github.head_ref, 'deps-update') && github.actor == 'github-actions[bot]' }}
+    if: |
+      github.actor == 'github-actions[bot]' &&
+      (contains(github.head_ref, 'deps-update') || contains(github.head_ref, 'update-dependencies'))
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Wait for checks to complete
+      # build-test.yml runs the Application Build Summary job for every app
+      # dependency PR. Waiting for that aggregate job means a single failed
+      # app build/test suite blocks auto-merge.
+      - name: Wait for application checks to complete
         uses: lewagon/wait-on-check-action@v1.3.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          check-name: "Build and Test Gateway"
+          check-name: "Application Build Summary"
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           wait-interval: 30
           allowed-conclusions: success

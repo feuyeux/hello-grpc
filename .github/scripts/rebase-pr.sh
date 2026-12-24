@@ -121,20 +121,21 @@ if [[ -f "$SCRIPT_DIR/security-validation.sh" ]]; then
     # Sanitize and validate inputs
     log_debug "Validating and sanitizing inputs..."
     
-    # Validate PR number
-    if ! PR_NUMBER=$(sanitize_input "$PR_NUMBER" "pr_number" 2>&1); then
+    # Validate PR number. Diagnostics from the validation scripts go to stderr,
+    # so do not merge stderr into the value captured for the branch names.
+    if ! PR_NUMBER=$(sanitize_input "$PR_NUMBER" "pr_number"); then
         log_error "Invalid PR number format: $PR_NUMBER"
         exit 1
     fi
     
     # Validate base branch
-    if ! BASE_BRANCH=$(validate_branch_name "$BASE_BRANCH" 2>&1); then
+    if ! BASE_BRANCH=$(validate_branch_name "$BASE_BRANCH"); then
         log_error "Invalid base branch name: $BASE_BRANCH"
         exit 1
     fi
     
     # Validate head branch
-    if ! HEAD_BRANCH=$(validate_branch_name "$HEAD_BRANCH" 2>&1); then
+    if ! HEAD_BRANCH=$(validate_branch_name "$HEAD_BRANCH"); then
         log_error "Invalid head branch name: $HEAD_BRANCH"
         exit 1
     fi
@@ -182,42 +183,40 @@ cleanup_on_failure() {
         git branch -D "pr-$pr_num" 2>/dev/null || true
     fi
     
-    # Clean up any leftover files
-    git clean -fd 2>/dev/null || true
-    
     log_debug "Cleanup completed"
 }
 
-# Detect error type from git output
+# Detect error type from git output. This helper always succeeds and prints
+# the detected type; callers map the type to their own error code.
 detect_error_type() {
     local error_output="$1"
     
     # Check for conflict errors
     if echo "$error_output" | grep -qi "conflict\|CONFLICT"; then
         echo "conflict"
-        return $ERROR_REBASE_CONFLICT
+        return 0
     fi
     
     # Check for permission errors
     if echo "$error_output" | grep -qi "permission denied\|403\|forbidden\|authentication failed"; then
         echo "permission"
-        return $ERROR_PERMISSION_DENIED
+        return 0
     fi
     
     # Check for network errors
     if echo "$error_output" | grep -qi "timeout\|timed out\|connection refused\|could not resolve host\|network\|failed to connect"; then
         echo "network"
-        return $ERROR_NETWORK_TIMEOUT
+        return 0
     fi
     
     # Check for push errors
     if echo "$error_output" | grep -qi "failed to push\|rejected\|non-fast-forward"; then
         echo "push_failed"
-        return $ERROR_PUSH_FAILED
+        return 0
     fi
     
     echo "unknown"
-    return $ERROR_UNKNOWN
+    return 0
 }
 
 # Retry function with exponential backoff
@@ -245,13 +244,12 @@ retry_with_backoff() {
             # Detect error type
             local error_type
             error_type=$(detect_error_type "$output")
-            local error_code=$?
             
             # Don't retry on certain error types
             if [[ "$error_type" == "conflict" ]] || [[ "$error_type" == "permission" ]]; then
                 log_error "Non-retryable error detected: $error_type"
                 echo "$output"
-                return $error_code
+                return "$exit_code"
             fi
             
             # If this was the last attempt, fail
@@ -359,6 +357,13 @@ rebase_pr() {
     fi
     log_debug "Successfully checked out PR branch"
     
+    # Remember the remote head we checked out. --force-with-lease must compare
+    # against this explicit value: fetching pull/<n>/head does not create a
+    # remote-tracking ref for the PR's head branch, so a bare
+    # --force-with-lease would otherwise fail for every rebase.
+    local original_head_sha
+    original_head_sha=$(git rev-parse HEAD)
+
     # Step 4: Perform the rebase (no retry - conflicts are not transient)
     log_info "Rebasing onto origin/$base_branch..."
     local rebase_output
@@ -389,16 +394,17 @@ rebase_pr() {
     log_info "Pushing rebased branch..."
     
     # Determine push strategy based on configuration
-    local push_flag="--force"
+    local push_args=()
     if [[ "$USE_FORCE_WITH_LEASE" == "true" ]]; then
-        push_flag="--force-with-lease"
+        push_args=("--force-with-lease=refs/heads/$head_branch:$original_head_sha")
         log_debug "Using --force-with-lease for safe force push"
     else
+        push_args=("--force")
         log_debug "Using --force for force push"
     fi
     
     local push_output
-    if ! push_output=$(retry_with_backoff $MAX_RETRIES git push $push_flag origin "pr-$pr_num:$head_branch"); then
+    if ! push_output=$(retry_with_backoff "$MAX_RETRIES" git push "${push_args[@]}" origin "pr-$pr_num:$head_branch"); then
         error_type="push_failed"
         error_code=$ERROR_PUSH_FAILED
         
@@ -436,15 +442,17 @@ rebase_pr() {
     log_success "Rebase completed for PR #$pr_num in ${duration}s"
     
     # Output result in JSON format for workflow consumption
-    cat << EOF
-{
-  "pr_number": $pr_num,
-  "success": true,
-  "message": "Rebase completed successfully",
-  "duration": $duration,
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-}
-EOF
+    jq -n \
+      --argjson pr_number "$pr_num" \
+      --argjson duration "$duration" \
+      --arg timestamp "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+      '{
+        pr_number: $pr_number,
+        success: true,
+        message: "Rebase completed successfully",
+        duration: $duration,
+        timestamp: $timestamp
+      }'
     
     return 0
 }
@@ -456,9 +464,9 @@ else
     exit_code=$?
     
     # Determine error type and message based on exit code
-    local error_type="unknown"
-    local error_message="Rebase failed"
-    local user_message=""
+    error_type="unknown"
+    error_message="Rebase failed"
+    user_message=""
     
     case $exit_code in
         $ERROR_FETCH_FAILED)
@@ -501,17 +509,22 @@ else
     log_error "Rebase failed for PR #$PR_NUMBER: $error_message (exit code: $exit_code)"
     
     # Output detailed error result in JSON format
-    cat << EOF
-{
-  "pr_number": $PR_NUMBER,
-  "success": false,
-  "error_type": "$error_type",
-  "error_code": $exit_code,
-  "error_message": "$error_message",
-  "user_message": "$user_message",
-  "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-}
-EOF
-    
-    exit $exit_code
+    jq -n \
+      --argjson pr_number "$PR_NUMBER" \
+      --argjson error_code "$exit_code" \
+      --arg error_type "$error_type" \
+      --arg error_message "$error_message" \
+      --arg user_message "$user_message" \
+      --arg timestamp "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+      '{
+        pr_number: $pr_number,
+        success: false,
+        error_type: $error_type,
+        error_code: $error_code,
+        error_message: $error_message,
+        user_message: $user_message,
+        timestamp: $timestamp
+      }'
+
+    exit "$exit_code"
 fi

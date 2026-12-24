@@ -37,6 +37,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+  # Enable version updates for the language Dockerfiles
+  - package-ecosystem: "docker"
+    directory: "/docker/"
+    schedule:
+      interval: "weekly"
   # Enable version updates for Go modules
   - package-ecosystem: "gomod"
     directory: "/hello-grpc-go/"

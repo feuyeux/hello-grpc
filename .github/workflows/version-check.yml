@@ -10,6 +10,10 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: version-check
+  cancel-in-progress: false
+
 jobs:
   check-versions:
     name: Check for New Versions
@@ -54,10 +58,11 @@ jobs:
           flutter pub get
           flutter pub outdated --json > outdated.json || true
           
-          if [ -s outdated.json ] && [ "$(cat outdated.json)" != "{}" ]; then
+          outdated_count=$(jq '[.packages[]? | select(.current != .latest)] | length' outdated.json 2>/dev/null || echo 0)
+          if [ "$outdated_count" -gt 0 ]; then
             echo "updates_available=true" >> $GITHUB_OUTPUT
             echo "outdated_info<<EOF" >> $GITHUB_OUTPUT
-            cat outdated.json | jq -r '.packages[] | select(.current != .latest) | "- \(.package): \(.current) → \(.latest)"' >> $GITHUB_OUTPUT
+            jq -r '.packages[] | select(.current != .latest) | "- \(.package): \(.current) → \(.latest)"' outdated.json >> $GITHUB_OUTPUT
             echo "EOF" >> $GITHUB_OUTPUT
           else
             echo "updates_available=false" >> $GITHUB_OUTPUT
@@ -87,10 +92,11 @@ jobs:
         run: |
           npm outdated --json > outdated.json || true
           
-          if [ -s outdated.json ] && [ "$(cat outdated.json)" != "{}" ]; then
+          outdated_count=$(jq 'length' outdated.json 2>/dev/null || echo 0)
+          if [ "$outdated_count" -gt 0 ]; then
             echo "updates_available=true" >> $GITHUB_OUTPUT
             echo "outdated_info<<EOF" >> $GITHUB_OUTPUT
-            cat outdated.json | jq -r 'to_entries[] | "- \(.key): \(.value.current) → \(.value.latest)"' >> $GITHUB_OUTPUT
+            jq -r 'to_entries[] | "- \(.key): \(.value.current) → \(.value.latest)"' outdated.json >> $GITHUB_OUTPUT
             echo "EOF" >> $GITHUB_OUTPUT
           else
             echo "updates_available=false" >> $GITHUB_OUTPUT

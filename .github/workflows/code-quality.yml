@@ -12,11 +12,20 @@ permissions:
   checks: write
   pull-requests: write
 
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+
 jobs:
   # Go linting
   golangci-lint:
     name: Go Lint
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - hello-grpc-go
+          - hello-grpc-app/hello-grpc-gateway
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,13 +33,41 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25.x'
+          go-version-file: ${{ matrix.project }}/go.mod
+          cache: false
+
+      # The repositories' shared proto contract is the only generated input;
+      # materialize it so golangci-lint can type-check every package.
+      - name: Install Protocol Buffers compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Install Go protobuf plugins
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Generate Go protobuf code
+        working-directory: ${{ matrix.project }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.project }}" = "hello-grpc-go" ]; then
+            proto_dir=../proto
+          else
+            proto_dir=../../proto
+          fi
+          protoc --proto_path="$proto_dir" \
+            --go_out=common/pb --go_opt=paths=source_relative \
+            --go-grpc_out=common/pb --go-grpc_opt=paths=source_relative \
+            "$proto_dir/landing.proto"
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v4
         with:
           version: latest
-          working-directory: hello-grpc-go
+          working-directory: ${{ matrix.project }}
           args: --timeout=5m
 
   # Python linting
@@ -131,11 +168,11 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '25'
 
       - name: Run Java format check
         working-directory: hello-grpc-java
-        run: mvn fmt:check
+        run: mvn -B fmt:check
 
   # Kotlin build checks
   kotlin-lint:
@@ -188,6 +225,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.2'
+          extensions: grpc, protobuf
 
       - name: Install dependencies
         working-directory: hello-grpc-php

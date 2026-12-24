@@ -42,6 +42,17 @@ jobs:
         working-directory: hello-grpc-app/hello-grpc-flutter
         run: flutter pub get
 
+      - name: Record current Flutter lockfile
+        id: flutter-before
+        run: |
+          lockfile=hello-grpc-app/hello-grpc-flutter/pubspec.lock
+          if [ -f "$lockfile" ]; then
+            hash=$(sha256sum "$lockfile" | cut -d' ' -f1)
+          else
+            hash="missing"
+          fi
+          echo "lock_hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Update Flutter dependencies
         working-directory: hello-grpc-app/hello-grpc-flutter
         run: |
@@ -55,10 +66,16 @@ jobs:
       - name: Check for changes
         id: flutter-changes
         run: |
-          if git diff --quiet hello-grpc-app/hello-grpc-flutter/pubspec.lock; then
-            echo "changes=false" >> $GITHUB_OUTPUT
+          hash=$(sha256sum hello-grpc-app/hello-grpc-flutter/pubspec.lock | cut -d' ' -f1)
+          if [ "$hash" != "${{ steps.flutter-before.outputs.lock_hash }}" ] || \
+             [ -n "$(git status --porcelain -- hello-grpc-app/hello-grpc-flutter/pubspec.yaml)" ]; then
+            # pubspec.lock is currently ignored by the repository root
+            # .gitignore. Force-add it so the generated PR actually carries the
+            # resolved dependency versions instead of an empty diff.
+            git add -f hello-grpc-app/hello-grpc-flutter/pubspec.lock
+            echo "changes=true" >> "$GITHUB_OUTPUT"
           else
-            echo "changes=true" >> $GITHUB_OUTPUT
+            echo "changes=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create Flutter PR
@@ -120,6 +137,17 @@ jobs:
             hello-grpc-app/hello-grpc-tauri/src-tauri/target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.lock') }}
 
+      - name: Record current Tauri lockfiles
+        id: tauri-before
+        run: |
+          lockfile=hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.lock
+          if [ -f "$lockfile" ]; then
+            hash=$(sha256sum "$lockfile" | cut -d' ' -f1)
+          else
+            hash="missing"
+          fi
+          echo "cargo_lock_hash=$hash" >> "$GITHUB_OUTPUT"
+
       - name: Update npm dependencies
         working-directory: hello-grpc-app/hello-grpc-tauri
         run: |
@@ -140,10 +168,19 @@ jobs:
       - name: Check for changes
         id: tauri-changes
         run: |
-          if git diff --quiet hello-grpc-app/hello-grpc-tauri/package-lock.json hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.lock; then
-            echo "changes=false" >> $GITHUB_OUTPUT
+          hash=$(sha256sum hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.lock | cut -d' ' -f1)
+          tracked_changes=$(git status --porcelain -- \
+            hello-grpc-app/hello-grpc-tauri/package.json \
+            hello-grpc-app/hello-grpc-tauri/package-lock.json \
+            hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.toml)
+          if [ "$hash" != "${{ steps.tauri-before.outputs.cargo_lock_hash }}" ] || \
+             [ -n "$tracked_changes" ]; then
+            # Cargo.lock is ignored by the root .gitignore. Force-add it so the
+            # generated PR contains the updated backend dependency graph.
+            git add -f hello-grpc-app/hello-grpc-tauri/src-tauri/Cargo.lock
+            echo "changes=true" >> "$GITHUB_OUTPUT"
           else
-            echo "changes=true" >> $GITHUB_OUTPUT
+            echo "changes=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create Tauri PR
@@ -216,6 +253,8 @@ jobs:
       - name: Tauri Cargo security audit
         working-directory: hello-grpc-app/hello-grpc-tauri/src-tauri
         run: |
+          # Cargo.lock is not committed yet, so materialize it before auditing.
+          cargo generate-lockfile
           cargo audit
 
       - name: Create security report
