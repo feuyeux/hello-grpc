@@ -1,5 +1,5 @@
 # https://hub.docker.com/_/swift
-FROM swift:6.3 AS build-base
+FROM swift:6.4 AS build-base
 
 RUN sed -i 's@http://archive.ubuntu.com@https://mirrors.tuna.tsinghua.edu.cn@g' /etc/apt/sources.list \
     && sed -i 's@http://security.ubuntu.com@https://mirrors.tuna.tsinghua.edu.cn@g' /etc/apt/sources.list \
@@ -46,7 +46,7 @@ RUN ../proto2x.sh swift
 RUN swift build -c release -Xswiftc -cross-module-optimization
 
 # Final server image
-FROM swift:6.3-slim AS server
+FROM swift:6.4-slim AS server
 RUN useradd --system --create-home --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=build-base --chown=app:app /app/hello-grpc/hello-grpc-swift/.build/release/HelloServer /app/
@@ -59,7 +59,7 @@ USER app
 ENTRYPOINT ["/app/HelloServer"]
 
 # Final client image
-FROM swift:6.3-slim AS client
+FROM swift:6.4-slim AS client
 RUN useradd --system --create-home --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=build-base --chown=app:app /app/hello-grpc/hello-grpc-swift/.build/release/HelloClient /app/
