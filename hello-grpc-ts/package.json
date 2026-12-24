@@ -32,7 +32,7 @@
     "@types/mocha": "^10.0.10",
     "@types/uuid": "10.0.0",
     "grpc_tools_node_protoc_ts": "^5.3.3",
-    "grpc-tools": "^1.12.4",
+    "grpc-tools": "^1.13.1",
     "mocha": "^11.2.2",
     "ts-mocha": "^11.1.0",
     "typescript": "^5.6.2"
