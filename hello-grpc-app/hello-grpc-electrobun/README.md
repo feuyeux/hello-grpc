@@ -13,6 +13,7 @@ Cross-platform desktop gRPC client built with [Electrobun](https://github.com/bl
   4. **Bidirectional Streaming** (`TalkBidirectional`)
 - Supports plaintext and TLS/mTLS (`GRPC_HELLO_SECURE=Y`, `CERT_BASE_PATH`, `TLS_SERVER_NAME`) with fail-fast certificate loading, HTTP/2 keepalive, and gzip compression.
 - Includes in-process `@grpc/grpc-js` mock-server tests via `bun test`.
+- Sets request `meta` to `ELECTROBUN`.
 
 ## Prerequisites
 
@@ -40,6 +41,15 @@ bun run dev
 # Build a native desktop bundle
 bun run build
 ```
+
+Start a gRPC server on port 9996 first. After launching, keep Host as `localhost` and Port as `9996` (enable **TLS** and set the certificate directory if the server uses TLS), then click **Run All 4 RPCs** or an individual RPC button.
+
+## Project Layout
+
+- [`electrobun.config.ts`](electrobun.config.ts) — Electrobun app metadata, main/view entry points, and asset copy configuration.
+- [`src/shared/rpc.ts`](src/shared/rpc.ts) — strongly typed RPC schema shared between the Bun main process and the WebView.
+- [`src/bun/index.ts`](src/bun/index.ts) and [`src/bun/grpc_client.ts`](src/bun/grpc_client.ts) — main-process window creation, RPC registration, and `@grpc/grpc-js` client implementation.
+- [`src/mainview/`](src/mainview) — dark-theme desktop UI (`index.html`, `style.css`, `index.ts`).
 
 ## Environment Variables
 

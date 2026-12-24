@@ -12,6 +12,7 @@ Cross-platform desktop gRPC client built with [Dioxus](https://github.com/dioxus
   4. **Bidirectional Streaming** (`TalkBidirectional`)
 - Supports plaintext and TLS/mTLS (`GRPC_HELLO_SECURE=Y`, `CERT_BASE_PATH`, `TLS_SERVER_NAME`) with fail-fast certificate loading, HTTP/2 keepalive, and gzip compression.
 - Includes in-process Tonic mock-server unit tests covering all 4 RPC shapes and TLS fail-fast behavior.
+- Sets request `meta` to `DIOXUS`.
 
 ## Prerequisites
 
@@ -37,6 +38,15 @@ cargo run
 # Or run with Dioxus CLI (hot reload)
 dx serve --platform desktop
 ```
+
+After launching, keep Host as `localhost` and Port as `9996` (enable **TLS** and set the certificate directory if the server uses TLS), then click **Run All 4 RPCs** or an individual RPC button to inspect the live call log.
+
+## Project Layout
+
+- [`src/main.rs`](src/main.rs) — Dioxus Desktop entry point and window configuration.
+- [`src/ui.rs`](src/ui.rs) and [`src/styles.css`](src/styles.css) — dark-theme UI, connection settings, TLS options, and live log panel.
+- [`src/grpc_client.rs`](src/grpc_client.rs) — Tonic gRPC client (all four RPCs, TLS/mTLS) and in-process mock-server unit tests.
+- [`build.rs`](build.rs) — compile-time Rust gRPC code generation directly from `../../proto/landing.proto`.
 
 ## Environment Variables
 
