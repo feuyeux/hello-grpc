@@ -64,7 +64,7 @@ jobs:
             "$proto_dir/landing.proto"
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v4
+        uses: golangci/golangci-lint-action@v9
         with:
           version: latest
           working-directory: ${{ matrix.project }}
