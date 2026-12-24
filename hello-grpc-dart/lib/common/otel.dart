@@ -49,38 +49,112 @@ Future<void> initOtel(String serviceName) async {
 // Metrics (B2)
 // ---------------------------------------------------------------------------
 
-/// The global RPC calls counter. `null` when OTel is disabled or
-/// [initMetrics] has not yet been called.
+/// Total RPC calls counter. `null` when OTel is disabled or [initMetrics] has
+/// not yet been called.
 int? _rpcCallsTotal;
 
-/// One-time MeterProvider + counter setup. Idempotent. No-op when OTel is
-/// disabled.
-///
-/// Call after [initOtel] during server start-up. Once initialised, handlers
-/// increment the lightweight counter through [recordRpcCall].
-void initMetrics(String serviceName) {
-  if (!otelEnabled() || _metricsInitialized) {
-    return;
-  }
-  _metricsInitialized = true;
+/// Per-method RPC call counts keyed by gRPC method name.
+final Map<String, int> _rpcCallsByMethod = <String, int>{};
 
-  _rpcCallsTotal = 0;
-  print(
-    '[otel] hello-grpc-dart rpc counter enabled for $serviceName '
-    '(the current opentelemetry package exposes metrics only through private APIs)',
-  );
+/// Lightweight HTTP server exposing `/metrics` in Prometheus text format when
+/// `GRPC_HELLO_OTEL=Y` is enabled.
+HttpServer? _metricsServer;
+
+/// The bound metrics HTTP server port, or `null` when not running.
+int? get metricsServerPort => _metricsServer?.port;
+
+/// Render the current `rpc_calls_total` counter in Prometheus exposition format.
+String renderPrometheusMetrics() {
+  final buf = StringBuffer()
+    ..writeln('# HELP rpc_calls_total Total number of gRPC RPC calls')
+    ..writeln('# TYPE rpc_calls_total counter');
+  if (_rpcCallsByMethod.isEmpty) {
+    buf.writeln('rpc_calls_total ${_rpcCallsTotal ?? 0}');
+  } else {
+    final methods = _rpcCallsByMethod.keys.toList()..sort();
+    for (final method in methods) {
+      buf.writeln(
+        'rpc_calls_total{rpc_system="grpc",rpc_service="LandingService",'
+        'rpc_method="$method"} ${_rpcCallsByMethod[method]}',
+      );
+    }
+  }
+  return buf.toString();
 }
 
-/// Increment the OTel-gated rpc_calls_total counter.
+/// One-time metrics counter + HTTP `/metrics` endpoint setup. Idempotent.
+/// No-op when OTel is disabled unless [forceEnable] is `true` (used by tests).
+///
+/// Call after [initOtel] during server start-up. Once initialised, handlers
+/// increment `rpc_calls_total` through [recordRpcCall], and external scrapers
+/// can read it from `GET /metrics` on [port] (or `GRPC_METRICS_PORT`).
+Future<HttpServer?> initMetrics(
+  String serviceName, {
+  int? port,
+  bool forceEnable = false,
+}) async {
+  if ((!forceEnable && !otelEnabled()) || _metricsInitialized) {
+    return _metricsServer;
+  }
+  _metricsInitialized = true;
+  _rpcCallsTotal = 0;
+  _rpcCallsByMethod.clear();
+
+  final envPort = int.tryParse(Platform.environment['GRPC_METRICS_PORT'] ?? '');
+  final targetPort = envPort ?? port ?? 9997;
+
+  try {
+    final server = await HttpServer.bind(InternetAddress.anyIPv4, targetPort);
+    _metricsServer = server;
+    unawaited(
+      server.forEach((HttpRequest request) async {
+        if (request.uri.path == '/metrics') {
+          request.response
+            ..statusCode = HttpStatus.ok
+            ..headers.contentType = ContentType(
+              'text',
+              'plain',
+              charset: 'utf-8',
+            )
+            ..write(renderPrometheusMetrics());
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      }),
+    );
+    print(
+      '[otel] hello-grpc-dart metrics endpoint listening on '
+      ':${server.port}/metrics for $serviceName',
+    );
+  } on SocketException catch (e) {
+    print(
+      '[otel] hello-grpc-dart failed to bind metrics endpoint on port '
+      '$targetPort: $e',
+    );
+  }
+  return _metricsServer;
+}
+
+/// Stop the metrics HTTP server and reset metrics state.
+Future<void> stopMetricsServer() async {
+  final server = _metricsServer;
+  _metricsServer = null;
+  _metricsInitialized = false;
+  _rpcCallsTotal = null;
+  _rpcCallsByMethod.clear();
+  if (server != null) {
+    await server.close(force: true);
+  }
+}
+
+/// Increment the OTel-gated `rpc_calls_total` counter.
 void recordRpcCall(String methodName) {
   if (_rpcCallsTotal == null) {
     return;
   }
   _rpcCallsTotal = _rpcCallsTotal! + 1;
-  print(
-    '[metric] rpc_calls_total=$_rpcCallsTotal rpc.system=grpc '
-    'rpc.service=LandingService rpc.method=$methodName',
-  );
+  _rpcCallsByMethod[methodName] = (_rpcCallsByMethod[methodName] ?? 0) + 1;
 }
 
 /// Returns the global [api.Tracer], or `null` if OTel is disabled.

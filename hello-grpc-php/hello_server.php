@@ -30,6 +30,8 @@ require dirname(__FILE__) . '/common/utils/VersionUtils.php';
 require_once dirname(__FILE__) . '/common/utils/Otel.php';
 // B7 — gRPC health check service (grpc.health.v1.Health)
 require dirname(__FILE__) . '/common/svc/Hello/HealthServiceImpl.php';
+// C4 — gRPC server reflection service (grpc.reflection.v1alpha/v1.ServerReflection)
+require dirname(__FILE__) . '/common/utils/ReflectionServiceImpl.php';
 
 // Set up global logger with improved formatting first
 $log = new Logger('HelloGrpc');
@@ -268,18 +270,10 @@ try {
     // grpc_health_probe and grpcurl can query server health.
     $server->handle(new \Grpc\Health\V1\HealthServiceImpl());
 
-    // C4 — gRPC Server Reflection
-    // The PHP grpc/grpc C-extension (RpcServer) does not implement the
-    // gRPC server reflection protocol (grpc.reflection.v1alpha.ServerReflection).
-    // No reflection package exists for PHP in the grpc/grpc ecosystem.
-    //
-    // Workaround: pass the .proto file directly to grpcurl:
-    //   grpcurl -plaintext -proto landing.proto \
-    //       -d '{"data":"0","meta":"PHP"}' \
-    //       localhost:9996 hello.LandingService/Talk
-    //
-    // Alternatively, use a reflection-capable proxy (e.g. Envoy) in front
-    // of this server if reflection support is required.
+    // C4 — gRPC Server Reflection (grpc.reflection.v1alpha/v1.ServerReflection)
+    // Serves service listing and landing.proto FileDescriptorProto so tools
+    // such as grpcurl can discover services without passing -proto.
+    $server->handle(new \Grpc\Reflection\V1alpha\ReflectionServiceImpl());
 
     // Log server startup information with actual security status
     $securityStatus = $actuallySecure ? "SECURE (TLS enabled)" : "INSECURE (no TLS)";

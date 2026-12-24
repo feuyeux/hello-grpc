@@ -89,6 +89,7 @@ public:
     ClientContext context;
     add_metadata(context);
     set_deadline(context, REQUEST_TIMEOUT_SECONDS);
+    otel::ClientSpanScope span_scope("Talk", context);
 
     TalkResponse response;
     auto start_time = std::chrono::steady_clock::now();
@@ -358,6 +359,8 @@ private:
       context.AddMetadata("x-b3-spanid", span_id);
       context.AddMetadata("x-b3-sampled", "1");
       LOG(INFO) << "[otel] injected B3 headers (x-b3-traceid, x-b3-spanid)";
+      // B4: Inject W3C traceparent/tracestate when OTel is enabled.
+      otel::InjectContext(context);
     }
   }
 

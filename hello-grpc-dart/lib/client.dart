@@ -70,6 +70,8 @@ class Client {
           channel,
           options: CallOptions(
             timeout: const Duration(seconds: requestTimeoutSeconds),
+            // A10: enable call-level gzip message compression.
+            compression: const GzipCodec(),
           ),
           interceptors: [clientInterceptor],
         );

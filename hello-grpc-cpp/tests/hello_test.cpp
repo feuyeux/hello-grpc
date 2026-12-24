@@ -4,7 +4,9 @@
  */
 
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
+#include <map>
 #include <regex>
 #include <string>
 
@@ -14,6 +16,7 @@
 
 #include "error_mapper.h"
 #include "grpcpp/grpcpp.h"
+#include "otel.h"
 #include "utils.h"
 
 TEST_CASE("Hello List[1] is Bonjour", "[single-file]") {
@@ -107,6 +110,45 @@ TEST_CASE("ErrorMapper maps statuses and retries transient errors", "[error-mapp
       cfg);
   REQUIRE(non_retry.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
   REQUIRE(non_retry_attempts == 1);
+}
+
+TEST_CASE("OpenTelemetry SDK records spans, metrics, and W3C traceparent when enabled", "[otel]") {
+  auto set_env = [](const char *name, const char *value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value && *value) {
+      setenv(name, value, 1);
+    } else {
+      unsetenv(name);
+    }
+#endif
+  };
+
+  // Disabled by default
+  set_env("GRPC_HELLO_OTEL", "");
+  REQUIRE_FALSE(otel::IsEnabled());
+  std::map<std::string, std::string> empty_carrier;
+  otel::InjectContextToMap(empty_carrier);
+  REQUIRE(empty_carrier.empty());
+
+  // Enabled behind GRPC_HELLO_OTEL=Y
+  set_env("GRPC_HELLO_OTEL", "Y");
+  REQUIRE(otel::IsEnabled());
+  otel::InitOtel("hello-grpc-cpp-test");
+
+  std::map<std::string, std::string> carrier;
+  {
+    otel::ServerSpanScope scope("Talk", nullptr);
+    otel::InjectContextToMap(carrier);
+  }
+
+  REQUIRE(carrier.count("traceparent") == 1);
+  const std::regex traceparent_re("^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$");
+  REQUIRE(std::regex_match(carrier["traceparent"], traceparent_re));
+
+  // Restore unset state
+  set_env("GRPC_HELLO_OTEL", "");
 }
 
 int main(int argc, char **argv) {

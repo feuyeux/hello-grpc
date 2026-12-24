@@ -131,7 +131,7 @@ public:
   Status Talk(ServerContext *context, const TalkRequest *request,
               TalkResponse *response) override
   {
-    logRpcAttrs("Talk");
+    otel::ServerSpanScope span_scope("Talk", context);
     if (client)
     {
       // Proxy mode - forward request to backend
@@ -172,7 +172,7 @@ public:
   Status TalkOneAnswerMore(ServerContext *context, const TalkRequest *request,
                            ServerWriter<TalkResponse> *writer) override
   {
-    logRpcAttrs("TalkOneAnswerMore");
+    otel::ServerSpanScope span_scope("TalkOneAnswerMore", context);
     logHeaders(context, "TalkOneAnswerMore");
 
     if (client)
@@ -233,7 +233,7 @@ public:
                            ServerReader<TalkRequest> *reader,
                            TalkResponse *response) override
   {
-    logRpcAttrs("TalkMoreAnswerOne");
+    otel::ServerSpanScope span_scope("TalkMoreAnswerOne", context);
     logHeaders(context, "TalkMoreAnswerOne");
 
     if (client)
@@ -290,7 +290,7 @@ public:
       ServerContext *context,
       ServerReaderWriter<TalkResponse, TalkRequest> *stream) override
   {
-    logRpcAttrs("TalkBidirectional");
+    otel::ServerSpanScope span_scope("TalkBidirectional", context);
     logHeaders(context, "TalkBidirectional");
 
     if (client)
@@ -468,6 +468,8 @@ public:
         LOG(INFO) << "Propagating header: " << header << ":" << headerValue;
       }
     }
+    // B4: Inject active W3C traceparent/tracestate context
+    otel::InjectContext(clientContext);
   }
 
   /**

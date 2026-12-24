@@ -18,8 +18,9 @@ public enum Otel {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var _initialized = false
+    nonisolated(unsafe) private static var _rpcCallsCounter: (any LongCounter)?
 
-    /// One-time SDK setup. No-op when the env var is unset.
+    /// One-time SDK setup (TracerProvider + MeterProvider). No-op when the env var is unset.
     public static func initOtel(_ serviceName: String) {
         guard enabled else { return }
         lock.lock()
@@ -40,6 +41,35 @@ public enum Otel {
                 .add(spanProcessor: processor)
                 .with(resource: resource)
                 .build()
+        )
+
+        // B2: Register MeterProvider + rpc_calls_total counter behind GRPC_HELLO_OTEL=Y.
+        let metricExporter = StdoutMetricExporter(isDebug: false)
+        let metricReader = PeriodicMetricReaderBuilder(exporter: metricExporter)
+            .setInterval(timeInterval: 5.0)
+            .build()
+        let meterProvider = MeterProviderSdk.builder()
+            .registerMetricReader(reader: metricReader)
+            .setResource(resource: resource)
+            .build()
+        OpenTelemetry.registerMeterProvider(meterProvider: meterProvider)
+
+        let meter = meterProvider.get(name: "hello-grpc-swift")
+        _rpcCallsCounter = meter.counterBuilder(name: "rpc_calls_total").build()
+    }
+
+    /// Increment the OTel-gated `rpc_calls_total` counter instrument.
+    public static func recordRpcCall(_ method: String) {
+        guard enabled else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        _rpcCallsCounter?.add(
+            value: 1,
+            attributes: [
+                "rpc.system": AttributeValue.string("grpc"),
+                "rpc.service": AttributeValue.string("LandingService"),
+                "rpc.method": AttributeValue.string(method),
+            ]
         )
     }
 
@@ -131,6 +161,7 @@ public struct HelloServerInterceptor: ServerInterceptor, Sendable {
         ) async throws -> StreamingServerResponse<Output>
     ) async throws -> StreamingServerResponse<Output> {
         OtelMetrics.shared.recordCall()
+        Otel.recordRpcCall(context.descriptor.fullyQualifiedMethod)
 
         guard let span = Otel.startSpan(context.descriptor.fullyQualifiedMethod, kind: .server)
         else {

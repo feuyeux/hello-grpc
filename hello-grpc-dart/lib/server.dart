@@ -366,7 +366,6 @@ class Server {
     // grpc.Server() is constructed so a configured global tracer is
     // available for any subsequent handler-side span emission.
     await initOtel('hello-grpc-dart-server');
-    initMetrics('hello-grpc-dart-server');
 
     // Set up logging
     _configureLogging();
@@ -380,6 +379,7 @@ class Server {
 
       // Configure server port
       final serverPort = Conn.getServerPort();
+      await initMetrics('hello-grpc-dart-server', port: serverPort + 1);
 
       // Create backend client if in proxy mode
       LandingServiceClient? backendClient;
@@ -418,7 +418,10 @@ class Server {
           ),
         );
 
-        backendClient = LandingServiceClient(backendChannel);
+        backendClient = LandingServiceClient(
+          backendChannel,
+          options: grpc.CallOptions(compression: const grpc.GzipCodec()),
+        );
         _logger.info('Backend client initialized');
       }
 
@@ -510,9 +513,11 @@ class Server {
     // Handle SIGINT (Ctrl+C)
     ProcessSignal.sigint.watch().listen((_) {
       _logger.info('Received SIGINT signal, shutting down server...');
-      server.shutdown().then((_) {
-        _logger.info('Server shutdown complete');
-        exit(0);
+      stopMetricsServer().whenComplete(() {
+        server.shutdown().then((_) {
+          _logger.info('Server shutdown complete');
+          exit(0);
+        });
       });
     });
 
@@ -520,9 +525,11 @@ class Server {
     if (!io.Platform.isWindows) {
       ProcessSignal.sigterm.watch().listen((_) {
         _logger.info('Received SIGTERM signal, shutting down server...');
-        server.shutdown().then((_) {
-          _logger.info('Server shutdown complete');
-          exit(0);
+        stopMetricsServer().whenComplete(() {
+          server.shutdown().then((_) {
+            _logger.info('Server shutdown complete');
+            exit(0);
+          });
         });
       });
     }
