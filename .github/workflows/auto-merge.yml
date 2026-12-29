@@ -20,7 +20,7 @@ jobs:
     if: ${{ github.actor == 'dependabot[bot]' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Dependabot metadata
         id: metadata
@@ -159,7 +159,7 @@ jobs:
       (contains(github.head_ref, 'deps-update') || contains(github.head_ref, 'update-dependencies'))
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # build-test.yml runs the Application Build Summary job for every app
       # dependency PR. Waiting for that aggregate job means a single failed
