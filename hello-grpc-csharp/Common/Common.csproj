@@ -8,7 +8,7 @@
 
   <ItemGroup>
     <!-- 依赖包升级到最新稳定版本 -->
-    <PackageReference Include="Google.Protobuf" Version="3.35.1" />
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
     <!-- OpenTelemetry SDK + ASP.NET Core + gRPC client instrumentations.
          Behind GRPC_HELLO_OTEL=Y in Common/Otel.cs. -->
     <PackageReference Include="OpenTelemetry" Version="1.9.0" />
@@ -18,8 +18,8 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.9.0" />
     <PackageReference Include="Grpc.Net.Client" Version="2.80.0" />
     <PackageReference Include="Grpc.Net.Common" Version="2.80.0" />
-    <PackageReference Include="Grpc.AspNetCore" Version="2.80.0" />
-    <PackageReference Include="Grpc.Tools" Version="2.80.0" PrivateAssets="All" />
+    <PackageReference Include="Grpc.AspNetCore" Version="2.85.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.85.0" PrivateAssets="All" />
     <PackageReference Include="log4net" Version="3.3.2" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <PackageReference Include="System.Collections.Immutable" Version="8.0.0" />
