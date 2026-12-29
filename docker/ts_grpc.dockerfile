@@ -1,4 +1,4 @@
-FROM node:24-alpine AS build-base
+FROM node:26-alpine AS build-base
 RUN apk add --update jq && rm -rf /var/cache/apk/*
 
 WORKDIR /app/hello-grpc
@@ -10,7 +10,7 @@ WORKDIR /app/hello-grpc/hello-grpc-ts
 RUN npm ci
 RUN npm run build
 
-FROM node:24-alpine AS server
+FROM node:26-alpine AS server
 WORKDIR /app
 COPY --from=build-base --chown=node:node /app/hello-grpc/hello-grpc-ts/dist /app/dist
 COPY --from=build-base --chown=node:node /app/hello-grpc/hello-grpc-ts/package*.json /app/
@@ -21,7 +21,7 @@ COPY --chown=node:node docker/tls/client_certs/* /var/hello_grpc/client_certs/
 USER node
 ENTRYPOINT ["node", "dist/hello_server.js"]
 
-FROM node:24-alpine AS client
+FROM node:26-alpine AS client
 WORKDIR /app
 COPY --from=build-base --chown=node:node /app/hello-grpc/hello-grpc-ts/dist /app/dist
 COPY --from=build-base --chown=node:node /app/hello-grpc/hello-grpc-ts/package*.json /app/
