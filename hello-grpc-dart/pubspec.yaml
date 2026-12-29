@@ -29,7 +29,7 @@ dependencies:
   # https://pub.dev/packages/path
   path: ^1.9.0
   # https://pub.dev/packages/intl
-  intl: ^0.19.0
+  intl: ^0.20.3
   # https://pub.dev/packages/fixnum
   fixnum: ^1.1.0
 dev_dependencies:
