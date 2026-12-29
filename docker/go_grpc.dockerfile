@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS build-base
+FROM golang:1.27-alpine AS build-base
 RUN apk add --update git bash protobuf protobuf-dev make && rm -rf /var/cache/apk/*
 
 ENV GO111MODULE=on
