@@ -25,7 +25,7 @@
     <!-- B7: gRPC health checks -->
     <PackageReference Include="Grpc.AspNetCore.HealthChecks" Version="2.80.0" />
     <!-- C4: gRPC server reflection -->
-    <PackageReference Include="Grpc.AspNetCore.Server.Reflection" Version="2.80.0" />
+    <PackageReference Include="Grpc.AspNetCore.Server.Reflection" Version="2.85.0" />
   </ItemGroup>
 
 </Project>
