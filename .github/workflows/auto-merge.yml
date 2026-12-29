@@ -165,7 +165,7 @@ jobs:
       # dependency PR. Waiting for that aggregate job means a single failed
       # app build/test suite blocks auto-merge.
       - name: Wait for application checks to complete
-        uses: lewagon/wait-on-check-action@v1.3.1
+        uses: lewagon/wait-on-check-action@v1.9.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           check-name: "Application Build Summary"
